@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# TrustChain : certificats et clés générés (ne jamais committer de clés privées)
+pki_out/
+*.key
+*.pem
+*.crt
