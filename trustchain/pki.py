@@ -1,15 +1,27 @@
 """Construction de la hiérarchie de certificats X.509.
 
 Primitive : ECDSA P-256 avec SHA-256 (signatures courtes, standard dans TLS).
+
+La fonction `issue_certificate` est volontairement générique : elle sert aussi
+à fabriquer les certificats piégés des tests du validateur et le faux
+certificat de l'attaque.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+
+# Durées de validité (en jours)
+ROOT_VALIDITY_DAYS = 3650          # 10 ans
+INTERMEDIATE_VALIDITY_DAYS = 1825  # 5 ans
+LEAF_VALIDITY_DAYS = 365           # 1 an
+
 
 @dataclass
 class Identity:
@@ -31,3 +43,57 @@ def make_name(common_name: str, org: str = "TrustChain") -> x509.Name:
             x509.NameAttribute(NameOID.COMMON_NAME, common_name),
         ]
     )
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def issue_certificate(
+    subject: x509.Name,
+    subject_key,
+    issuer: Identity | None,
+    *,
+    not_before: dt.datetime | None = None,
+    not_after: dt.datetime | None = None,
+    validity_days: int = LEAF_VALIDITY_DAYS,
+    signing_key=None,
+) -> x509.Certificate:
+    """Émet un certificat. `issuer=None` produit un certificat auto-signé.
+
+    `signing_key` permet de forcer une clé de signature différente de celle
+    de l'émetteur (utile pour fabriquer un certificat à signature invalide).
+    """
+    if issuer is None:
+        issuer_name = subject
+        issuer_pub = subject_key.public_key()
+        sign_key = subject_key
+    else:
+        issuer_name = issuer.cert.subject
+        issuer_pub = issuer.key.public_key()
+        sign_key = issuer.key
+    if signing_key is not None:
+        sign_key = signing_key
+
+    not_before = not_before or (_now() - dt.timedelta(minutes=5))
+    not_after = not_after or (not_before + dt.timedelta(days=validity_days))
+
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer_name)
+        .public_key(subject_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(not_before)
+        .not_valid_after(not_after)
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(subject_key.public_key()),
+            critical=False,
+        )
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_pub),
+            critical=False,
+        )
+    )
+
+    return builder.sign(sign_key, hashes.SHA256())

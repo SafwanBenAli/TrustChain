@@ -1,9 +1,26 @@
 """Tests de trustchain.pki : hiérarchie de certificats."""
 
+import datetime as dt
+
+import pytest
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from trustchain import pki
+
+
+def verify_sig(cert, issuer_cert):
+    """Lève InvalidSignature si `cert` n'est pas signé par `issuer_cert`."""
+    issuer_cert.public_key().verify(
+        cert.signature, cert.tbs_certificate_bytes, ec.ECDSA(hashes.SHA256())
+    )
+
+
+def ext(cert, cls):
+    return cert.extensions.get_extension_for_class(cls)
 
 
 # --- clés ---------------------------------------------------------------------
@@ -32,3 +49,55 @@ def test_make_name_attributs():
 def test_make_name_organisation_par_defaut():
     name = pki.make_name("x")
     assert name.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)[0].value == "TrustChain"
+
+# --- émission de certificats --------------------------------------------------
+
+
+@pytest.fixture
+def ca():
+    key = pki.generate_key()
+    cert = pki.issue_certificate(pki.make_name("Test CA"), key, None)
+    return pki.Identity(cert, key)
+
+
+def test_auto_signe(ca):
+    assert ca.cert.subject == ca.cert.issuer
+    verify_sig(ca.cert, ca.cert)
+
+
+def test_signe_par_l_emetteur(ca):
+    key = pki.generate_key()
+    cert = pki.issue_certificate(pki.make_name("feuille"), key, ca)
+    assert cert.issuer == ca.cert.subject
+    verify_sig(cert, ca.cert)
+
+
+def test_identifiants_de_cle(ca):
+    key = pki.generate_key()
+    cert = pki.issue_certificate(pki.make_name("feuille"), key, ca)
+    aki = ext(cert, x509.AuthorityKeyIdentifier).value.key_identifier
+    ski_ca = ext(ca.cert, x509.SubjectKeyIdentifier).value.digest
+    assert aki == ski_ca
+
+
+def test_duree_de_validite_par_defaut(ca):
+    duree = ca.cert.not_valid_after_utc - ca.cert.not_valid_before_utc
+    assert duree == dt.timedelta(days=pki.LEAF_VALIDITY_DAYS)
+
+
+def test_dates_imposees(ca):
+    debut = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
+    fin = dt.datetime(2021, 1, 1, tzinfo=dt.timezone.utc)
+    cert = pki.issue_certificate(
+        pki.make_name("expire"), pki.generate_key(), ca, not_before=debut, not_after=fin
+    )
+    assert cert.not_valid_before_utc == debut
+    assert cert.not_valid_after_utc == fin
+
+
+def test_signing_key_forcee_donne_une_signature_invalide(ca):
+    cert = pki.issue_certificate(
+        pki.make_name("faux"), pki.generate_key(), ca, signing_key=pki.generate_key()
+    )
+    with pytest.raises(InvalidSignature):
+        verify_sig(cert, ca.cert)
