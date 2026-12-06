@@ -160,3 +160,31 @@ def test_pas_d_eku_ni_de_san_par_defaut(ca):
     for cls in (x509.ExtendedKeyUsage, x509.SubjectAlternativeName):
         with pytest.raises(x509.ExtensionNotFound):
             ext(cert, cls)
+
+# --- racine et intermédiaire --------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def root():
+    return pki.create_root_ca()
+
+
+@pytest.fixture(scope="module")
+def inter(root):
+    return pki.create_intermediate_ca(root)
+
+
+def test_racine(root):
+    verify_sig(root.cert, root.cert)
+    bc = ext(root.cert, x509.BasicConstraints).value
+    assert bc.ca and bc.path_length == 1
+
+
+def test_intermediaire(root, inter):
+    verify_sig(inter.cert, root.cert)
+    bc = ext(inter.cert, x509.BasicConstraints).value
+    assert bc.ca and bc.path_length == 0
+
+
+def test_intermediaire_expire_avant_la_racine(root, inter):
+    assert inter.cert.not_valid_after_utc <= root.cert.not_valid_after_utc

@@ -1,6 +1,12 @@
 """Construction de la hiérarchie de certificats X.509.
 
-Primitive : ECDSA P-256 avec SHA-256 (signatures courtes, standard dans TLS).
+Hiérarchie :
+    Racine (hors ligne)  --signe-->  Intermédiaire
+
+Choix :
+- ECDSA P-256 avec SHA-256 (signatures courtes, standard dans TLS).
+- Racine : pathLen=1 (elle ne peut signer qu'un niveau d'autorité en dessous).
+- Intermédiaire : pathLen=0 (elle ne peut signer que des certificats finaux).
 
 La fonction `issue_certificate` est volontairement générique : elle sert aussi
 à fabriquer les certificats piégés des tests du validateur et le faux
@@ -140,3 +146,24 @@ def issue_certificate(
         )
 
     return builder.sign(sign_key, hashes.SHA256())
+
+
+# --- Constructeurs de haut niveau -------------------------------------------
+
+
+def create_root_ca(cn: str = "TrustChain Root CA") -> Identity:
+    key = generate_key()
+    cert = issue_certificate(
+        make_name(cn), key, None,
+        is_ca=True, path_length=1, validity_days=ROOT_VALIDITY_DAYS,
+    )
+    return Identity(cert, key)
+
+
+def create_intermediate_ca(root: Identity, cn: str = "TrustChain Intermediate CA") -> Identity:
+    key = generate_key()
+    cert = issue_certificate(
+        make_name(cn), key, root,
+        is_ca=True, path_length=0, validity_days=INTERMEDIATE_VALIDITY_DAYS,
+    )
+    return Identity(cert, key)
