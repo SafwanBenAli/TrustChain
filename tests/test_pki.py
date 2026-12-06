@@ -101,3 +101,37 @@ def test_signing_key_forcee_donne_une_signature_invalide(ca):
     )
     with pytest.raises(InvalidSignature):
         verify_sig(cert, ca.cert)
+
+# --- basicConstraints et keyUsage --------------------------------------------
+
+
+def test_autorite_basic_constraints_et_key_usage():
+    key = pki.generate_key()
+    cert = pki.issue_certificate(pki.make_name("CA"), key, None, is_ca=True, path_length=2)
+    bc = ext(cert, x509.BasicConstraints)
+    assert bc.critical and bc.value.ca and bc.value.path_length == 2
+    ku = ext(cert, x509.KeyUsage).value
+    assert ku.key_cert_sign and ku.crl_sign and not ku.digital_signature
+
+
+def test_feuille_basic_constraints_et_key_usage(ca):
+    cert = pki.issue_certificate(pki.make_name("f"), pki.generate_key(), ca)
+    bc = ext(cert, x509.BasicConstraints).value
+    assert not bc.ca and bc.path_length is None
+    ku = ext(cert, x509.KeyUsage).value
+    assert ku.digital_signature and not ku.key_cert_sign
+
+
+def test_key_usage_personnalise(ca):
+    cert = pki.issue_certificate(
+        pki.make_name("f"), pki.generate_key(), ca, key_usage={"key_cert_sign": True}
+    )
+    assert ext(cert, x509.KeyUsage).value.key_cert_sign
+
+
+def test_sans_basic_constraints(ca):
+    cert = pki.issue_certificate(
+        pki.make_name("f"), pki.generate_key(), ca, include_basic_constraints=False
+    )
+    with pytest.raises(x509.ExtensionNotFound):
+        ext(cert, x509.BasicConstraints)

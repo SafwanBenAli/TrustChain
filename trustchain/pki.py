@@ -54,9 +54,13 @@ def issue_certificate(
     subject_key,
     issuer: Identity | None,
     *,
+    is_ca: bool = False,
+    path_length: int | None = None,
+    key_usage: dict | None = None,
     not_before: dt.datetime | None = None,
     not_after: dt.datetime | None = None,
     validity_days: int = LEAF_VALIDITY_DAYS,
+    include_basic_constraints: bool = True,
     signing_key=None,
 ) -> x509.Certificate:
     """Émet un certificat. `issuer=None` produit un certificat auto-signé.
@@ -95,5 +99,31 @@ def issue_certificate(
             critical=False,
         )
     )
+
+    if include_basic_constraints:
+        builder = builder.add_extension(
+            x509.BasicConstraints(ca=is_ca, path_length=path_length if is_ca else None),
+            critical=True,
+        )
+
+    if key_usage is None:
+        key_usage = (
+            {"key_cert_sign": True, "crl_sign": True}
+            if is_ca
+            else {"digital_signature": True}
+        )
+    ku_fields = dict(
+        digital_signature=False,
+        content_commitment=False,
+        key_encipherment=False,
+        data_encipherment=False,
+        key_agreement=False,
+        key_cert_sign=False,
+        crl_sign=False,
+        encipher_only=False,
+        decipher_only=False,
+    )
+    ku_fields.update(key_usage)
+    builder = builder.add_extension(x509.KeyUsage(**ku_fields), critical=True)
 
     return builder.sign(sign_key, hashes.SHA256())
