@@ -1,12 +1,15 @@
 """Construction de la hiérarchie de certificats X.509.
 
 Hiérarchie :
-    Racine (hors ligne)  --signe-->  Intermédiaire
+    Racine (hors ligne)  --signe-->  Intermédiaire  --signe-->  certificats finaux
+                                                              (serveur, client)
 
 Choix :
 - ECDSA P-256 avec SHA-256 (signatures courtes, standard dans TLS).
 - Racine : pathLen=1 (elle ne peut signer qu'un niveau d'autorité en dessous).
 - Intermédiaire : pathLen=0 (elle ne peut signer que des certificats finaux).
+- Certificats finaux : CA=False, keyUsage digitalSignature, extendedKeyUsage
+  serverAuth ou clientAuth, subjectAltName obligatoire pour le serveur.
 
 La fonction `issue_certificate` est volontairement générique : elle sert aussi
 à fabriquer les certificats piégés des tests du validateur et le faux
@@ -21,7 +24,7 @@ from dataclasses import dataclass
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 # Durées de validité (en jours)
 ROOT_VALIDITY_DAYS = 3650          # 10 ans
@@ -167,3 +170,44 @@ def create_intermediate_ca(root: Identity, cn: str = "TrustChain Intermediate CA
         is_ca=True, path_length=0, validity_days=INTERMEDIATE_VALIDITY_DAYS,
     )
     return Identity(cert, key)
+
+
+def create_server_cert(issuer: Identity, hostnames: list[str]) -> Identity:
+    key = generate_key()
+    cert = issue_certificate(
+        make_name(hostnames[0]), key, issuer,
+        is_ca=False,
+        extended_key_usage=[ExtendedKeyUsageOID.SERVER_AUTH],
+        san_dns=hostnames,
+    )
+    return Identity(cert, key)
+
+
+def create_client_cert(issuer: Identity, cn: str) -> Identity:
+    key = generate_key()
+    cert = issue_certificate(
+        make_name(cn), key, issuer,
+        is_ca=False,
+        extended_key_usage=[ExtendedKeyUsageOID.CLIENT_AUTH],
+    )
+    return Identity(cert, key)
+
+
+@dataclass
+class Hierarchy:
+    root: Identity
+    intermediate: Identity
+    server: Identity
+    client: Identity
+
+
+def build_hierarchy(server_names: list[str] | None = None) -> Hierarchy:
+    server_names = server_names or ["localhost", "trustchain.local"]
+    root = create_root_ca()
+    inter = create_intermediate_ca(root)
+    return Hierarchy(
+        root=root,
+        intermediate=inter,
+        server=create_server_cert(inter, server_names),
+        client=create_client_cert(inter, "client@trustchain.local"),
+    )

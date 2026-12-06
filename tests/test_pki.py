@@ -188,3 +188,36 @@ def test_intermediaire(root, inter):
 
 def test_intermediaire_expire_avant_la_racine(root, inter):
     assert inter.cert.not_valid_after_utc <= root.cert.not_valid_after_utc
+
+# --- certificats finaux et hiérarchie complète --------------------------------
+
+
+@pytest.fixture(scope="module")
+def h():
+    return pki.build_hierarchy()
+
+
+def test_feuilles_signees_par_l_intermediaire(h):
+    verify_sig(h.server.cert, h.intermediate.cert)
+    verify_sig(h.client.cert, h.intermediate.cert)
+
+
+def test_feuilles_ne_sont_pas_des_autorites(h):
+    for ident in (h.server, h.client):
+        assert not ext(ident.cert, x509.BasicConstraints).value.ca
+        assert not ext(ident.cert, x509.KeyUsage).value.key_cert_sign
+
+
+def test_certificat_serveur(h):
+    noms = ext(h.server.cert, x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)
+    assert "localhost" in noms
+    assert ExtendedKeyUsageOID.SERVER_AUTH in ext(h.server.cert, x509.ExtendedKeyUsage).value
+
+
+def test_certificat_client(h):
+    assert ExtendedKeyUsageOID.CLIENT_AUTH in ext(h.client.cert, x509.ExtendedKeyUsage).value
+
+
+def test_feuilles_expirent_avant_l_intermediaire(h):
+    for ident in (h.server, h.client):
+        assert ident.cert.not_valid_after_utc <= h.intermediate.cert.not_valid_after_utc
