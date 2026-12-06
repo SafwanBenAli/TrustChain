@@ -57,6 +57,8 @@ def issue_certificate(
     is_ca: bool = False,
     path_length: int | None = None,
     key_usage: dict | None = None,
+    extended_key_usage: list | None = None,
+    san_dns: list[str] | None = None,
     not_before: dt.datetime | None = None,
     not_after: dt.datetime | None = None,
     validity_days: int = LEAF_VALIDITY_DAYS,
@@ -125,5 +127,16 @@ def issue_certificate(
     )
     ku_fields.update(key_usage)
     builder = builder.add_extension(x509.KeyUsage(**ku_fields), critical=True)
+
+    if extended_key_usage:
+        builder = builder.add_extension(
+            x509.ExtendedKeyUsage(extended_key_usage), critical=False
+        )
+
+    if san_dns:
+        builder = builder.add_extension(
+            x509.SubjectAlternativeName([x509.DNSName(n) for n in san_dns]),
+            critical=False,
+        )
 
     return builder.sign(sign_key, hashes.SHA256())

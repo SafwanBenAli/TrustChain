@@ -7,7 +7,7 @@ from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from trustchain import pki
 
@@ -135,3 +135,28 @@ def test_sans_basic_constraints(ca):
     )
     with pytest.raises(x509.ExtensionNotFound):
         ext(cert, x509.BasicConstraints)
+
+# --- extendedKeyUsage et subjectAltName --------------------------------------
+
+
+def test_extended_key_usage(ca):
+    cert = pki.issue_certificate(
+        pki.make_name("f"), pki.generate_key(), ca,
+        extended_key_usage=[ExtendedKeyUsageOID.SERVER_AUTH],
+    )
+    assert ExtendedKeyUsageOID.SERVER_AUTH in ext(cert, x509.ExtendedKeyUsage).value
+
+
+def test_subject_alt_name(ca):
+    cert = pki.issue_certificate(
+        pki.make_name("f"), pki.generate_key(), ca, san_dns=["a.example", "b.example"]
+    )
+    noms = ext(cert, x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)
+    assert noms == ["a.example", "b.example"]
+
+
+def test_pas_d_eku_ni_de_san_par_defaut(ca):
+    cert = pki.issue_certificate(pki.make_name("f"), pki.generate_key(), ca)
+    for cls in (x509.ExtendedKeyUsage, x509.SubjectAlternativeName):
+        with pytest.raises(x509.ExtensionNotFound):
+            ext(cert, cls)
