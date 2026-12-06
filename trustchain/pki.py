@@ -20,9 +20,10 @@ from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass
+from pathlib import Path
 
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
@@ -210,4 +211,39 @@ def build_hierarchy(server_names: list[str] | None = None) -> Hierarchy:
         intermediate=inter,
         server=create_server_cert(inter, server_names),
         client=create_client_cert(inter, "client@trustchain.local"),
+    )
+
+
+# --- Sauvegarde PEM ----------------------------------------------------------
+
+
+def save_identity(identity: Identity, directory: Path, name: str) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{name}.crt").write_bytes(
+        identity.cert.public_bytes(serialization.Encoding.PEM)
+    )
+    key_path = directory / f"{name}.key"
+    key_path.write_bytes(
+        identity.key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    key_path.chmod(0o600)
+
+
+def save_hierarchy(h: Hierarchy, directory: Path) -> None:
+    # La clé racine est rangée à part : en vrai elle resterait hors ligne.
+    save_identity(h.root, directory / "root-offline", "root")
+    save_identity(h.intermediate, directory, "intermediate")
+    save_identity(h.server, directory, "server")
+    save_identity(h.client, directory, "client")
+    # Chaîne envoyée par le serveur : feuille + intermédiaire
+    (directory / "server-chain.pem").write_bytes(
+        h.server.cert.public_bytes(serialization.Encoding.PEM)
+        + h.intermediate.cert.public_bytes(serialization.Encoding.PEM)
+    )
+    (directory / "root.crt").write_bytes(
+        h.root.cert.public_bytes(serialization.Encoding.PEM)
     )

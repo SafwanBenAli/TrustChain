@@ -1,6 +1,9 @@
 """Tests de trustchain.pki : hiérarchie de certificats."""
 
 import datetime as dt
+import os
+import shutil
+import subprocess
 
 import pytest
 from cryptography import x509
@@ -221,3 +224,39 @@ def test_certificat_client(h):
 def test_feuilles_expirent_avant_l_intermediaire(h):
     for ident in (h.server, h.client):
         assert ident.cert.not_valid_after_utc <= h.intermediate.cert.not_valid_after_utc
+
+# --- sauvegarde PEM -------------------------------------------------------------
+
+
+def test_sauvegarde_fichiers(h, tmp_path):
+    pki.save_hierarchy(h, tmp_path)
+    for f in ["root.crt", "intermediate.crt", "intermediate.key", "server.crt",
+              "server.key", "client.crt", "client.key", "server-chain.pem",
+              "root-offline/root.key"]:
+        assert (tmp_path / f).exists(), f
+    assert not (tmp_path / "root.key").exists()  # la clé racine reste hors ligne
+
+
+@pytest.mark.skipif(os.name == "nt", reason="permissions POSIX absentes sous Windows")
+def test_cle_privee_lisible_par_le_proprietaire_seul(h, tmp_path):
+    pki.save_hierarchy(h, tmp_path)
+    assert (tmp_path / "server.key").stat().st_mode & 0o777 == 0o600
+
+
+def test_relecture_certificat(h, tmp_path):
+    pki.save_hierarchy(h, tmp_path)
+    relu = x509.load_pem_x509_certificate((tmp_path / "server.crt").read_bytes())
+    assert relu == h.server.cert
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl absent")
+def test_openssl_verify_accepte_la_chaine(h, tmp_path):
+    pki.save_hierarchy(h, tmp_path)
+    for leaf, purpose in (("server.crt", "sslserver"), ("client.crt", "sslclient")):
+        r = subprocess.run(
+            ["openssl", "verify", "-CAfile", str(tmp_path / "root.crt"),
+             "-untrusted", str(tmp_path / "intermediate.crt"),
+             "-purpose", purpose, str(tmp_path / leaf)],
+            capture_output=True, text=True,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
