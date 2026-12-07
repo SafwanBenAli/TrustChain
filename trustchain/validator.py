@@ -12,6 +12,8 @@ from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, padding, rsa
 
+from trustchain.crl import check_revocation
+
 
 @dataclass(frozen=True)
 class ValidationResult:
@@ -142,8 +144,15 @@ def validate_chain(
     expected_hostname: str | None = None,
     required_eku: x509.ObjectIdentifier | None = None,
     now: dt.datetime | None = None,
+    crls: Sequence[x509.CertificateRevocationList] | None = None,
+    require_crl: bool = False,
 ) -> ValidationResult:
-    """Valide une chaîne ordonnée [leaf, ..., intermédiaire] contre des racines de confiance."""
+    """Valide une chaîne ordonnée [leaf, ..., intermédiaire] contre des racines de confiance.
+
+    Si `crls` est fourni, chaque certificat de la chaîne est confronté à la
+    CRL de son émetteur (signature, fraîcheur, numéro de série révoqué).
+    `require_crl=True` refuse la chaîne quand une CRL manque.
+    """
     if not chain:
         return ValidationResult(False, "Chaîne de certificats vide")
     if not trusted_roots:
@@ -215,6 +224,11 @@ def validate_chain(
                 )
 
             _verify_signature(subj, issuer)
+
+            if crls is not None:
+                check_revocation(
+                    subj, issuer, crls, now=ref_time, require_crl=require_crl
+                )
 
         root_cert = full_chain[-1]
         _verify_signature(root_cert, root_cert)
