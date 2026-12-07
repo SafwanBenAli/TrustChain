@@ -14,6 +14,7 @@ pip install -r requirements.txt
 ```bash
 python scripts/gen_pki.py           # génère la hiérarchie et la CRL dans ./pki_out
 python scripts/revoke.py pki_out/server.crt   # révoque un certificat, republie la CRL
+python scripts/run_testbench.py     # banc de certificats piégés vs openssl verify
 python -m pytest                    # lance les tests
 ```
 
@@ -24,6 +25,7 @@ trustchain/        code du projet
   pki.py           Hiérarchie : racine, intermédiaire, certificats serveur et client
   validator.py     Validateur de chaîne de confiance
   crl.py           Révocation : CRL publiée par l'intermédiaire
+  testbench.py     Banc de certificats piégés, comparaison avec openssl verify
 scripts/           scripts en ligne de commande
 tests/             tests pytest
 ```
@@ -33,7 +35,7 @@ tests/             tests pytest
 - [x] 1. Hiérarchie de certificats (racine hors ligne, intermédiaire, feuilles)
 - [ ] 2. Validateur de chaîne (signatures, dates, basicConstraints, pathLen, SAN)
 - [x] 3. Révocation par CRL
-- [ ] 4. Banc de test de certificats piégés + comparaison avec `openssl verify`
+- [x] 4. Banc de test de certificats piégés + comparaison avec `openssl verify`
 - [ ] 5. Serveur HTTPS local et authentification mutuelle
 - [ ] Attaque : certificat final utilisé comme autorité (banque.example)
 - [ ] Extensions : OCSP, Certificate Transparency, chaîne ML-DSA
@@ -48,3 +50,28 @@ tests/             tests pytest
 | Feuilles | CA=False, 1 an, EKU serverAuth/clientAuth | ne peuvent pas signer de certificats |
 | CRL | émise par l'intermédiaire, 7 jours, cRLNumber + cRLReason | liste courte et fraîche ; périmée = refusée |
 | Contrôle CRL | signature, cRLSign, last/nextUpdate, n° de série | une CRL falsifiée ou ancienne ne doit pas compter |
+| Nom d'hôte | subjectAltName obligatoire, pas de repli sur le CN | RFC 6125, comme les navigateurs |
+
+## Banc de test
+
+`scripts/run_testbench.py` soumet 14 cas (1 valide, 13 piégés) à TrustChain et à
+`openssl verify` (mêmes racines, nom d'hôte, usage et CRL) :
+
+| Cas | Attendu | TrustChain | OpenSSL |
+|---|---|---|---|
+| valide (CRL à jour) | accepté | accepté | accepté |
+| expiré | refusé | refusé | refusé (error 10) |
+| pas encore valide | refusé | refusé | refusé (error 9) |
+| mauvais nom d'hôte | refusé | refusé | refusé (error 62) |
+| signature invalide | refusé | refusé | refusé (error 7) |
+| révoqué par la CRL | refusé | refusé | refusé (error 23) |
+| certificat final utilisé comme autorité | refusé | refusé | refusé (error 79) |
+| pathLen dépassé | refusé | refusé | refusé (error 25) |
+| auto-signé non approuvé | refusé | refusé | refusé (error 18) |
+| racine inconnue | refusé | refusé | refusé (error 20) |
+| autorité sans keyCertSign | refusé | refusé | refusé (error 79) |
+| autorité sans basicConstraints | refusé | refusé | refusé (error 79) |
+| mauvais usage (clientAuth pour un serveur) | refusé | refusé | refusé (error 26) |
+| sans subjectAltName (nom dans le CN) | refusé | refusé | **accepté** |
+
+Seule divergence : sans SAN, OpenSSL retombe sur le CN ; TrustChain l'exige.
