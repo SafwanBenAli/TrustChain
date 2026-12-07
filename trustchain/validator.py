@@ -1,0 +1,225 @@
+﻿"""Validateur de chaîne de confiance X.509."""
+
+from __future__ import annotations
+
+import datetime as dt
+import ipaddress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Sequence
+
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, padding, rsa
+
+
+@dataclass(frozen=True)
+class ValidationResult:
+    valid: bool
+    reason: str
+
+
+def load_pem_certificates(path: Path) -> list[x509.Certificate]:
+    """Charge un ou plusieurs certificats X.509 depuis un fichier PEM."""
+    certs = x509.load_pem_x509_certificates(path.read_bytes())
+    if not certs:
+        raise ValueError(f"Aucun certificat trouvé dans {path}")
+    return certs
+
+
+def _verify_signature(cert: x509.Certificate, issuer_cert: x509.Certificate) -> None:
+    pub = issuer_cert.public_key()
+    try:
+        if isinstance(pub, ec.EllipticCurvePublicKey):
+            if cert.signature_hash_algorithm is None:
+                raise ValueError("Algorithme de hachage absent pour ECDSA")
+            pub.verify(
+                cert.signature,
+                cert.tbs_certificate_bytes,
+                ec.ECDSA(cert.signature_hash_algorithm),
+            )
+        elif isinstance(pub, rsa.RSAPublicKey):
+            if cert.signature_hash_algorithm is None:
+                raise ValueError("Algorithme de hachage absent pour RSA")
+            pub.verify(
+                cert.signature,
+                cert.tbs_certificate_bytes,
+                padding.PKCS1v15(),
+                cert.signature_hash_algorithm,
+            )
+        elif isinstance(pub, (ed25519.Ed25519PublicKey, ed448.Ed448PublicKey)):
+            pub.verify(cert.signature, cert.tbs_certificate_bytes)
+        else:
+            raise ValueError(f"Clé publique non supportée : {type(pub).__name__}")
+    except (InvalidSignature, ValueError) as exc:
+        raise ValueError(
+            f"Signature invalide pour '{cert.subject.rfc4514_string()}' "
+            f"par '{issuer_cert.subject.rfc4514_string()}'"
+        ) from exc
+
+
+def _get_basic_constraints(cert: x509.Certificate) -> x509.BasicConstraints:
+    try:
+        ext = cert.extensions.get_extension_for_class(x509.BasicConstraints)
+    except x509.ExtensionNotFound as exc:
+        raise ValueError(
+            f"Extension basicConstraints absente sur '{cert.subject.rfc4514_string()}'"
+        ) from exc
+    return ext.value
+
+
+def _check_validity_dates(cert: x509.Certificate, now: dt.datetime) -> None:
+    if now < cert.not_valid_before_utc:
+        raise ValueError(
+            f"Certificat '{cert.subject.rfc4514_string()}' pas encore valide "
+            f"(not_valid_before={cert.not_valid_before_utc.isoformat()})"
+        )
+    if now > cert.not_valid_after_utc:
+        raise ValueError(
+            f"Certificat '{cert.subject.rfc4514_string()}' expiré "
+            f"(not_valid_after={cert.not_valid_after_utc.isoformat()})"
+        )
+
+
+def _check_ca_key_usage(issuer_cert: x509.Certificate) -> None:
+    try:
+        ku = issuer_cert.extensions.get_extension_for_class(x509.KeyUsage).value
+    except x509.ExtensionNotFound as exc:
+        raise ValueError(
+            f"Extension KeyUsage absente sur l'autorité '{issuer_cert.subject.rfc4514_string()}'"
+        ) from exc
+    if not ku.key_cert_sign:
+        raise ValueError(
+            f"L'émetteur '{issuer_cert.subject.rfc4514_string()}' ne possède pas key_cert_sign"
+        )
+
+
+def _check_extended_key_usage(
+    cert: x509.Certificate, required_eku: x509.ObjectIdentifier | None
+) -> None:
+    if required_eku is None:
+        return
+    try:
+        eku = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    except x509.ExtensionNotFound as exc:
+        raise ValueError(
+            f"ExtendedKeyUsage absent sur '{cert.subject.rfc4514_string()}'"
+        ) from exc
+    if required_eku not in eku:
+        raise ValueError(
+            f"ExtendedKeyUsage {required_eku.dotted_string} absent sur "
+            f"'{cert.subject.rfc4514_string()}'"
+        )
+
+
+def _check_hostname(cert: x509.Certificate, hostname: str) -> None:
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except x509.ExtensionNotFound as exc:
+        raise ValueError(
+            f"SubjectAlternativeName absent sur '{cert.subject.rfc4514_string()}'"
+        ) from exc
+
+    target = hostname.strip().lower()
+    try:
+        target_ip = ipaddress.ip_address(target)
+        matched = any(ip == target_ip for ip in san.get_values_for_type(x509.IPAddress))
+    except ValueError:
+        dns_names = [d.lower() for d in san.get_values_for_type(x509.DNSName)]
+        matched = target in dns_names
+
+    if not matched:
+        raise ValueError(
+            f"Nom d'hôte '{hostname}' absent du SubjectAlternativeName de "
+            f"'{cert.subject.rfc4514_string()}'"
+        )
+
+
+def validate_chain(
+    chain: Sequence[x509.Certificate],
+    trusted_roots: Sequence[x509.Certificate],
+    *,
+    expected_hostname: str | None = None,
+    required_eku: x509.ObjectIdentifier | None = None,
+    now: dt.datetime | None = None,
+) -> ValidationResult:
+    """Valide une chaîne ordonnée [leaf, ..., intermédiaire] contre des racines de confiance."""
+    if not chain:
+        return ValidationResult(False, "Chaîne de certificats vide")
+    if not trusted_roots:
+        return ValidationResult(False, "Aucune autorité racine de confiance fournie")
+
+    ref_time = now if now is not None else dt.datetime.now(dt.timezone.utc)
+    if ref_time.tzinfo is None:
+        ref_time = ref_time.replace(tzinfo=dt.timezone.utc)
+
+    try:
+        leaf = chain[0]
+        leaf_bc = _get_basic_constraints(leaf)
+        if leaf_bc.ca:
+            return ValidationResult(False, "Le certificat feuille ne doit pas avoir CA=True")
+
+        _check_validity_dates(leaf, ref_time)
+        _check_extended_key_usage(leaf, required_eku)
+        if expected_hostname is not None:
+            _check_hostname(leaf, expected_hostname)
+
+        last_cert = chain[-1]
+        if last_cert in trusted_roots:
+            full_chain = list(chain)
+        else:
+            matching_roots = [r for r in trusted_roots if r.subject == last_cert.issuer]
+            if not matching_roots:
+                return ValidationResult(
+                    False,
+                    f"Racine de confiance introuvable pour '{last_cert.issuer.rfc4514_string()}'",
+                )
+            full_chain = list(chain) + [matching_roots[0]]
+
+        seen_serials = set()
+        for cert in full_chain:
+            if cert.serial_number in seen_serials:
+                return ValidationResult(False, "Boucle détectée dans la chaîne de certificats")
+            seen_serials.add(cert.serial_number)
+            _check_validity_dates(cert, ref_time)
+
+        for idx in range(len(full_chain) - 1):
+            subj = full_chain[idx]
+            issuer = full_chain[idx + 1]
+
+            if subj.issuer != issuer.subject:
+                return ValidationResult(
+                    False,
+                    f"Rupture de chaîne entre '{subj.subject.rfc4514_string()}' "
+                    f"et '{issuer.subject.rfc4514_string()}'",
+                )
+
+            issuer_bc = _get_basic_constraints(issuer)
+            if not issuer_bc.ca:
+                return ValidationResult(
+                    False,
+                    f"Émetteur sans CA=True : '{issuer.subject.rfc4514_string()}'",
+                )
+
+            _check_ca_key_usage(issuer)
+
+            downstream_intermediaries = idx
+            if (
+                issuer_bc.path_length is not None
+                and downstream_intermediaries > issuer_bc.path_length
+            ):
+                return ValidationResult(
+                    False,
+                    f"Contrainte pathLen={issuer_bc.path_length} dépassée pour "
+                    f"'{issuer.subject.rfc4514_string()}'",
+                )
+
+            _verify_signature(subj, issuer)
+
+        root_cert = full_chain[-1]
+        _verify_signature(root_cert, root_cert)
+
+    except ValueError as exc:
+        return ValidationResult(False, str(exc))
+
+    return ValidationResult(True, "Chaîne valide")
