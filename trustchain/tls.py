@@ -8,7 +8,10 @@ certificats de la hiérarchie :
   d'hôte ;
 - en authentification mutuelle, le serveur exige à son tour un certificat
   client émis sous la même racine, et peut consulter la CRL de
-  l'intermédiaire pour refuser un client révoqué.
+  l'intermédiaire pour refuser un client révoqué ;
+- une fois le handshake réussi, le serveur repasse le certificat client au
+  validateur TrustChain (réponse 403 en cas de refus) : notre validateur est
+  ainsi utilisé en conditions réelles, en plus des contrôles d'OpenSSL.
 
 TLS 1.3 est imposé des deux côtés.
 """
@@ -18,12 +21,16 @@ from __future__ import annotations
 import ssl
 import threading
 from contextlib import contextmanager
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Iterator
 
 from cryptography import x509
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from trustchain.crl import load_crl
+from trustchain.validator import load_pem_certificates, validate_chain
 
 
 def server_context(
@@ -71,6 +78,15 @@ def client_context(
 # --- Serveur HTTPS ------------------------------------------------------------------
 
 
+@dataclass
+class ClientCheck:
+    """Contexte transmis au serveur pour revalider le client avec TrustChain."""
+
+    intermediate: x509.Certificate
+    roots: list[x509.Certificate]
+    crls: list[x509.CertificateRevocationList]
+
+
 def _common_name(cert: x509.Certificate) -> str:
     attrs = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
     return attrs[0].value if attrs else cert.subject.rfc4514_string()
@@ -78,15 +94,27 @@ def _common_name(cert: x509.Certificate) -> str:
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 (nom imposé par http.server)
+        status = 200
         lines = ["Bonjour depuis le serveur TrustChain."]
         der = self.connection.getpeercert(binary_form=True)
         if der:
             client = x509.load_der_x509_certificate(der)
             lines.append(f"Client authentifié : {_common_name(client)}")
+            check: ClientCheck | None = self.server.client_check
+            if check is not None:
+                res = validate_chain(
+                    [client, check.intermediate],
+                    check.roots,
+                    required_eku=ExtendedKeyUsageOID.CLIENT_AUTH,
+                    crls=check.crls or None,
+                )
+                lines.append(f"Validateur TrustChain : {'OK' if res.valid else 'REFUS'} ({res.reason})")
+                if not res.valid:
+                    status = 403
         else:
             lines.append("Client anonyme.")
         body = ("\n".join(lines) + "\n").encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -102,11 +130,13 @@ def make_https_server(
     host: str = "localhost",
     port: int = 8443,
     *,
+    client_check: ClientCheck | None = None,
     verbose: bool = False,
 ) -> ThreadingHTTPServer:
     """Serveur HTTPS (port 0 = port libre choisi par le système)."""
     server = ThreadingHTTPServer((host, port), _Handler)
     server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    server.client_check = client_check
     server.verbose = verbose
     return server
 
@@ -124,3 +154,13 @@ def running_server(server: ThreadingHTTPServer) -> Iterator[int]:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def client_check_from_dir(pki_dir: Path, *, with_crl: bool = True) -> ClientCheck:
+    """Construit le contexte de revalidation à partir des fichiers de gen_pki.py."""
+    crl_path = pki_dir / "intermediate.crl"
+    return ClientCheck(
+        intermediate=load_pem_certificates(pki_dir / "intermediate.crt")[0],
+        roots=load_pem_certificates(pki_dir / "root.crt"),
+        crls=[load_crl(crl_path)] if with_crl and crl_path.exists() else [],
+    )

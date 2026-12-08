@@ -150,3 +150,27 @@ def test_crl_client_revoque_refuse(h, d, tmp_path):
     ) as port:
         with pytest.raises(OSError):
             get(port, client_ctx(d))
+
+
+# --- revalidation par TrustChain -----------------------------------------------
+
+
+def test_trustchain_revalide_le_client(d):
+    server = serve(d, client_ca=d / "root.crt")
+    server.client_check = tls.client_check_from_dir(d)
+    with tls.running_server(server) as port:
+        status, body, _ = get(port, client_ctx(d))
+    assert status == 200
+    assert "Validateur TrustChain : OK" in body
+
+
+def test_trustchain_refuse_un_client_revoque_qu_openssl_laisse_passer(h, d):
+    # OpenSSL n'a pas la CRL ; TrustChain l'a et refuse le client (403)
+    server = serve(d, client_ca=d / "root.crt")
+    check = tls.client_check_from_dir(d)
+    check.crls = [revoke(create_crl(h.intermediate), h.intermediate, h.client.cert)]
+    server.client_check = check
+    with tls.running_server(server) as port:
+        status, body, _ = get(port, client_ctx(d))
+    assert status == 403
+    assert "Validateur TrustChain : REFUS" in body and "révoqué" in body
