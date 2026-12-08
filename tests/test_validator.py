@@ -4,6 +4,7 @@ import datetime as dt
 
 import pytest
 from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import ed25519
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from trustchain import pki
@@ -146,3 +147,46 @@ def test_extension_non_critique_inconnue_ignoree(h):
     )
     res = validate_chain([leaf, h.intermediate.cert], [h.root.cert], expected_hostname="ext.local")
     assert res.valid, res.reason
+
+
+def test_rejet_feuille_sans_digital_signature(h):
+    leaf = pki.issue_certificate(
+        pki.make_name("ku.local"), pki.generate_key(), h.intermediate,
+        san_dns=["ku.local"], extended_key_usage=[ExtendedKeyUsageOID.SERVER_AUTH],
+        key_usage={"content_commitment": True},
+    )
+    res = validate_chain([leaf, h.intermediate.cert], [h.root.cert], expected_hostname="ku.local")
+    assert not res.valid
+    assert "digitalSignature" in res.reason
+
+
+def test_rejet_algorithme_non_ecdsa():
+    """Chaîne Ed25519 complète et correcte : refusée car hors politique (ECDSA seul)."""
+    key = ed25519.Ed25519PrivateKey.generate()
+    name = pki.make_name("Racine Ed25519")
+    now = dt.datetime.now(dt.timezone.utc)
+    root = (
+        x509.CertificateBuilder()
+        .subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=5))
+        .not_valid_after(now + dt.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True)
+        .sign(key, None)
+    )
+    leaf_key = ed25519.Ed25519PrivateKey.generate()
+    leaf = (
+        x509.CertificateBuilder()
+        .subject_name(pki.make_name("ed.local")).issuer_name(name)
+        .public_key(leaf_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=5))
+        .not_valid_after(now + dt.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("ed.local")]), critical=False)
+        .sign(key, None)
+    )
+    res = validate_chain([leaf], [root], expected_hostname="ed.local")
+    assert not res.valid
+    assert "non supporté" in res.reason

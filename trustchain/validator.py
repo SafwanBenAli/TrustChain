@@ -10,7 +10,7 @@ from typing import Sequence
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtensionOID
 
 from trustchain.crl import check_revocation
@@ -42,30 +42,24 @@ def load_pem_certificates(path: Path) -> list[x509.Certificate]:
 
 
 def _verify_signature(cert: x509.Certificate, issuer_cert: x509.Certificate) -> None:
+    """Vérifie la signature ECDSA de `cert` par `issuer_cert`.
+
+    La PKI TrustChain n'émet que des certificats ECDSA : tout autre
+    algorithme est refusé plutôt que vérifié par du code jamais testé.
+    """
     pub = issuer_cert.public_key()
+    if not isinstance(pub, ec.EllipticCurvePublicKey) or cert.signature_hash_algorithm is None:
+        raise ValueError(
+            f"Algorithme de signature non supporté pour '{cert.subject.rfc4514_string()}' "
+            f"(seul ECDSA est accepté)"
+        )
     try:
-        if isinstance(pub, ec.EllipticCurvePublicKey):
-            if cert.signature_hash_algorithm is None:
-                raise ValueError("Algorithme de hachage absent pour ECDSA")
-            pub.verify(
-                cert.signature,
-                cert.tbs_certificate_bytes,
-                ec.ECDSA(cert.signature_hash_algorithm),
-            )
-        elif isinstance(pub, rsa.RSAPublicKey):
-            if cert.signature_hash_algorithm is None:
-                raise ValueError("Algorithme de hachage absent pour RSA")
-            pub.verify(
-                cert.signature,
-                cert.tbs_certificate_bytes,
-                padding.PKCS1v15(),
-                cert.signature_hash_algorithm,
-            )
-        elif isinstance(pub, (ed25519.Ed25519PublicKey, ed448.Ed448PublicKey)):
-            pub.verify(cert.signature, cert.tbs_certificate_bytes)
-        else:
-            raise ValueError(f"Clé publique non supportée : {type(pub).__name__}")
-    except (InvalidSignature, ValueError) as exc:
+        pub.verify(
+            cert.signature,
+            cert.tbs_certificate_bytes,
+            ec.ECDSA(cert.signature_hash_algorithm),
+        )
+    except InvalidSignature as exc:
         raise ValueError(
             f"Signature invalide pour '{cert.subject.rfc4514_string()}' "
             f"par '{issuer_cert.subject.rfc4514_string()}'"
@@ -114,6 +108,21 @@ def _check_ca_key_usage(issuer_cert: x509.Certificate) -> None:
     if not ku.key_cert_sign:
         raise ValueError(
             f"L'émetteur '{issuer_cert.subject.rfc4514_string()}' ne possède pas key_cert_sign"
+        )
+
+
+def _check_leaf_key_usage(leaf: x509.Certificate) -> None:
+    """Le certificat final signe le handshake TLS : il lui faut digitalSignature.
+
+    Sans extension keyUsage, aucun usage n'est restreint (RFC 5280, §4.2.1.3).
+    """
+    try:
+        ku = leaf.extensions.get_extension_for_class(x509.KeyUsage).value
+    except x509.ExtensionNotFound:
+        return
+    if not ku.digital_signature:
+        raise ValueError(
+            f"KeyUsage digitalSignature absent sur '{leaf.subject.rfc4514_string()}'"
         )
 
 
@@ -190,6 +199,7 @@ def validate_chain(
             return ValidationResult(False, "Le certificat feuille ne doit pas avoir CA=True")
 
         _check_validity_dates(leaf, ref_time)
+        _check_leaf_key_usage(leaf)
         _check_extended_key_usage(leaf, required_eku)
         if expected_hostname is not None:
             _check_hostname(leaf, expected_hostname)
