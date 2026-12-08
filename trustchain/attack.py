@@ -15,9 +15,15 @@ années 2000.
 
 from __future__ import annotations
 
+import datetime as dt
+from typing import Sequence
+
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from trustchain import pki
+from trustchain.validator import ValidationResult
 
 TARGET_HOSTNAME = "banque.example"
 
@@ -39,3 +45,54 @@ def forge_certificate(
         san_dns=[hostname],
     )
     return pki.Identity(cert, key)
+
+
+# --- Validateur naïf ----------------------------------------------------------------
+
+
+def _hostname_in_san(cert: x509.Certificate, hostname: str) -> bool:
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except x509.ExtensionNotFound:
+        return False
+    return hostname.lower() in [n.lower() for n in san.get_values_for_type(x509.DNSName)]
+
+
+def naive_validate_chain(
+    chain: Sequence[x509.Certificate],
+    trusted_roots: Sequence[x509.Certificate],
+    *,
+    expected_hostname: str | None = None,
+    now: dt.datetime | None = None,
+) -> ValidationResult:
+    """Validateur volontairement vulnérable.
+
+    Il vérifie les signatures, le chaînage des noms, les dates et le nom
+    d'hôte, mais pas si chaque émetteur a le droit d'être une autorité
+    (basicConstraints, keyUsage keyCertSign, pathLen).
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if not chain:
+        return ValidationResult(False, "Chaîne de certificats vide")
+
+    roots = [r for r in trusted_roots if r.subject == chain[-1].issuer]
+    if not roots:
+        return ValidationResult(False, "Racine de confiance introuvable")
+    full_chain = list(chain) + [roots[0]]
+
+    for cert in full_chain:
+        if not cert.not_valid_before_utc <= now <= cert.not_valid_after_utc:
+            return ValidationResult(False, f"'{cert.subject.rfc4514_string()}' hors validité")
+
+    for subj, issuer in zip(full_chain, full_chain[1:]):
+        try:
+            subj.verify_directly_issued_by(issuer)  # noms + signature, rien d'autre
+        except (InvalidSignature, ValueError, TypeError) as exc:
+            return ValidationResult(
+                False, f"Signature invalide pour '{subj.subject.rfc4514_string()}' : {exc}"
+            )
+
+    if expected_hostname and not _hostname_in_san(chain[0], expected_hostname):
+        return ValidationResult(False, f"Nom d'hôte '{expected_hostname}' absent du SAN")
+
+    return ValidationResult(True, "Chaîne acceptée (sans contrôle des droits d'autorité)")

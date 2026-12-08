@@ -1,5 +1,7 @@
 """Tests de trustchain.attack : certificat final utilisé comme autorité."""
 
+import datetime as dt
+
 import pytest
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
@@ -49,3 +51,53 @@ def test_trustchain_refuse_la_chaine_forgee(h, chain):
     )
     assert not res.valid
     assert "CA=True" in res.reason
+
+
+# --- validateur naïf --------------------------------------------------------------
+
+
+def test_naif_accepte_une_chaine_legitime(h):
+    res = attack.naive_validate_chain(
+        [h.server.cert, h.intermediate.cert], [h.root.cert], expected_hostname="localhost"
+    )
+    assert res.valid, res.reason
+
+
+def test_naif_accepte_la_chaine_forgee(h, chain):
+    """La faille : sans contrôle de basicConstraints, la chaîne passe."""
+    res = attack.naive_validate_chain(chain, [h.root.cert], expected_hostname="banque.example")
+    assert res.valid, res.reason
+
+
+def test_naif_refuse_une_signature_invalide(h):
+    faux = pki.issue_certificate(
+        pki.make_name("x"), pki.generate_key(), h.intermediate,
+        san_dns=["x"], signing_key=pki.generate_key(),
+    )
+    res = attack.naive_validate_chain([faux, h.intermediate.cert], [h.root.cert])
+    assert not res.valid
+
+
+def test_naif_refuse_une_racine_inconnue(h):
+    autre = pki.build_hierarchy()
+    res = attack.naive_validate_chain(
+        [h.server.cert, h.intermediate.cert], [autre.root.cert]
+    )
+    assert not res.valid
+
+
+def test_naif_refuse_un_certificat_expire(h):
+    debut = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
+    vieux = pki.issue_certificate(
+        pki.make_name("vieux"), pki.generate_key(), h.intermediate,
+        not_before=debut, not_after=debut + dt.timedelta(days=1),
+    )
+    res = attack.naive_validate_chain([vieux, h.intermediate.cert], [h.root.cert])
+    assert not res.valid
+
+
+def test_naif_refuse_un_mauvais_nom(h):
+    res = attack.naive_validate_chain(
+        [h.server.cert, h.intermediate.cert], [h.root.cert], expected_hostname="autre.example"
+    )
+    assert not res.valid
