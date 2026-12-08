@@ -232,6 +232,7 @@ def test_sauvegarde_fichiers(h, tmp_path):
     pki.save_hierarchy(h, tmp_path)
     for f in ["root.crt", "intermediate.crt", "intermediate.key", "server.crt",
               "server.key", "client.crt", "client.key", "server-chain.pem",
+              "client-chain.pem",
               "root-offline/root.key"]:
         assert (tmp_path / f).exists(), f
     assert not (tmp_path / "root.key").exists()  # la clé racine reste hors ligne
@@ -241,6 +242,12 @@ def test_sauvegarde_fichiers(h, tmp_path):
 def test_cle_privee_lisible_par_le_proprietaire_seul(h, tmp_path):
     pki.save_hierarchy(h, tmp_path)
     assert (tmp_path / "server.key").stat().st_mode & 0o777 == 0o600
+
+
+def test_chaine_client_feuille_puis_intermediaire(h, tmp_path):
+    pki.save_hierarchy(h, tmp_path)
+    certs = x509.load_pem_x509_certificates((tmp_path / "client-chain.pem").read_bytes())
+    assert certs == [h.client.cert, h.intermediate.cert]
 
 
 def test_relecture_certificat(h, tmp_path):

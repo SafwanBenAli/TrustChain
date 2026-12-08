@@ -239,11 +239,12 @@ def save_hierarchy(h: Hierarchy, directory: Path) -> None:
     save_identity(h.intermediate, directory, "intermediate")
     save_identity(h.server, directory, "server")
     save_identity(h.client, directory, "client")
-    # Chaîne envoyée par le serveur : feuille + intermédiaire
-    (directory / "server-chain.pem").write_bytes(
-        h.server.cert.public_bytes(serialization.Encoding.PEM)
-        + h.intermediate.cert.public_bytes(serialization.Encoding.PEM)
-    )
+    # Chaînes envoyées pendant le handshake TLS : feuille + intermédiaire
+    for leaf in ("server", "client"):
+        (directory / f"{leaf}-chain.pem").write_bytes(
+            getattr(h, leaf).cert.public_bytes(serialization.Encoding.PEM)
+            + h.intermediate.cert.public_bytes(serialization.Encoding.PEM)
+        )
     (directory / "root.crt").write_bytes(
         h.root.cert.public_bytes(serialization.Encoding.PEM)
     )
