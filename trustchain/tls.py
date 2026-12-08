@@ -7,7 +7,8 @@ certificats de la hiérarchie :
 - le client fait confiance à la seule racine TrustChain et vérifie le nom
   d'hôte ;
 - en authentification mutuelle, le serveur exige à son tour un certificat
-  client émis sous la même racine.
+  client émis sous la même racine, et peut consulter la CRL de
+  l'intermédiaire pour refuser un client révoqué.
 
 TLS 1.3 est imposé des deux côtés.
 """
@@ -30,11 +31,13 @@ def server_context(
     key: Path,
     *,
     client_ca: Path | None = None,
+    crl: Path | None = None,
 ) -> ssl.SSLContext:
     """Contexte TLS serveur.
 
     `client_ca` active l'authentification mutuelle : le client doit présenter
-    un certificat qui remonte à cette racine.
+    un certificat qui remonte à cette racine. `crl` ajoute le contrôle de
+    révocation du certificat client.
     """
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -42,6 +45,11 @@ def server_context(
     if client_ca is not None:
         ctx.verify_mode = ssl.CERT_REQUIRED
         ctx.load_verify_locations(cafile=str(client_ca))
+        if crl is not None:
+            ctx.load_verify_locations(cafile=str(crl))
+            ctx.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+    elif crl is not None:
+        raise ValueError("Une CRL n'a de sens qu'avec l'authentification mutuelle")
     return ctx
 
 

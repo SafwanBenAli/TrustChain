@@ -6,7 +6,7 @@ import ssl
 import pytest
 
 from trustchain import pki, tls
-from trustchain.crl import create_crl, save_crl
+from trustchain.crl import create_crl, revoke, save_crl
 
 
 @pytest.fixture(scope="module")
@@ -124,3 +124,29 @@ def test_mtls_certificat_serveur_refuse_comme_client(d):
     with tls.running_server(serve(d, client_ca=d / "root.crt")) as port:
         with pytest.raises(OSError):
             get(port, client_ctx(d, who="server"))
+
+
+# --- révocation -------------------------------------------------------------------
+
+
+def test_crl_sans_mtls_refusee(d):
+    with pytest.raises(ValueError):
+        tls.server_context(d / "server-chain.pem", d / "server.key", crl=d / "intermediate.crl")
+
+
+def test_crl_client_non_revoque_accepte(d):
+    with tls.running_server(
+        serve(d, client_ca=d / "root.crt", crl=d / "intermediate.crl")
+    ) as port:
+        status, _, _ = get(port, client_ctx(d))
+    assert status == 200
+
+
+def test_crl_client_revoque_refuse(h, d, tmp_path):
+    crl = revoke(create_crl(h.intermediate), h.intermediate, h.client.cert)
+    save_crl(crl, tmp_path / "revoked.crl")
+    with tls.running_server(
+        serve(d, client_ca=d / "root.crt", crl=tmp_path / "revoked.crl")
+    ) as port:
+        with pytest.raises(OSError):
+            get(port, client_ctx(d))
