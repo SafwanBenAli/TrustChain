@@ -11,8 +11,20 @@ from typing import Sequence
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, padding, rsa
+from cryptography.x509.oid import ExtensionOID
 
 from trustchain.crl import check_revocation
+
+# Extensions que le validateur sait interpréter. Une extension critique hors
+# de cette liste doit faire refuser le certificat (RFC 5280, §4.2).
+HANDLED_EXTENSIONS = {
+    ExtensionOID.BASIC_CONSTRAINTS,
+    ExtensionOID.KEY_USAGE,
+    ExtensionOID.EXTENDED_KEY_USAGE,
+    ExtensionOID.SUBJECT_ALTERNATIVE_NAME,
+    ExtensionOID.SUBJECT_KEY_IDENTIFIER,
+    ExtensionOID.AUTHORITY_KEY_IDENTIFIER,
+}
 
 
 @dataclass(frozen=True)
@@ -68,6 +80,15 @@ def _get_basic_constraints(cert: x509.Certificate) -> x509.BasicConstraints:
             f"Extension basicConstraints absente sur '{cert.subject.rfc4514_string()}'"
         ) from exc
     return ext.value
+
+
+def _check_critical_extensions(cert: x509.Certificate) -> None:
+    for ext in cert.extensions:
+        if ext.critical and ext.oid not in HANDLED_EXTENSIONS:
+            raise ValueError(
+                f"Extension critique non prise en charge ({ext.oid.dotted_string}) "
+                f"sur '{cert.subject.rfc4514_string()}'"
+            )
 
 
 def _check_validity_dates(cert: x509.Certificate, now: dt.datetime) -> None:
@@ -191,6 +212,7 @@ def validate_chain(
                 return ValidationResult(False, "Boucle détectée dans la chaîne de certificats")
             seen_serials.add(cert.serial_number)
             _check_validity_dates(cert, ref_time)
+            _check_critical_extensions(cert)
 
         for idx in range(len(full_chain) - 1):
             subj = full_chain[idx]

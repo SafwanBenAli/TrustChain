@@ -1,8 +1,9 @@
-﻿"""Tests de trustchain.validator : validation de chaîne X.509."""
+"""Tests de trustchain.validator : validation de chaîne X.509."""
 
 import datetime as dt
 
 import pytest
+from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from trustchain import pki
@@ -119,3 +120,29 @@ def test_rejet_depassement_pathlen(h):
         expected_hostname="deep.local",
     )
     assert not res.valid
+
+
+def _extension_inconnue(critique):
+    oid = x509.ObjectIdentifier("1.3.6.1.4.1.55555.1")
+    return [(x509.UnrecognizedExtension(oid, b"\x05\x00"), critique)]
+
+
+def test_rejet_extension_critique_inconnue(h):
+    leaf = pki.issue_certificate(
+        pki.make_name("ext.local"), pki.generate_key(), h.intermediate,
+        san_dns=["ext.local"], extended_key_usage=[ExtendedKeyUsageOID.SERVER_AUTH],
+        extra_extensions=_extension_inconnue(True),
+    )
+    res = validate_chain([leaf, h.intermediate.cert], [h.root.cert], expected_hostname="ext.local")
+    assert not res.valid
+    assert "Extension critique non prise en charge" in res.reason
+
+
+def test_extension_non_critique_inconnue_ignoree(h):
+    leaf = pki.issue_certificate(
+        pki.make_name("ext.local"), pki.generate_key(), h.intermediate,
+        san_dns=["ext.local"], extended_key_usage=[ExtendedKeyUsageOID.SERVER_AUTH],
+        extra_extensions=_extension_inconnue(False),
+    )
+    res = validate_chain([leaf, h.intermediate.cert], [h.root.cert], expected_hostname="ext.local")
+    assert res.valid, res.reason
