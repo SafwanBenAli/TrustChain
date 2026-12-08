@@ -184,6 +184,18 @@ def build_cases(h: pki.Hierarchy | None = None) -> list[TrapCase]:
             "TrustChain exige le SAN (RFC 6125, comportement des navigateurs)"
         ))
 
+    # 15. Extension critique inconnue (RFC 5280 : doit être refusée)
+    add("extension_critique_inconnue", "Extension privée marquée critique",
+        [leaf("ext.local", extra_extensions=[(
+            x509.UnrecognizedExtension(x509.ObjectIdentifier("1.3.6.1.4.1.55555.1"), b"\x05\x00"),
+            True,
+        )]), inter.cert], False, "ext.local")
+
+    # 16. Certificat final sans digitalSignature (keyUsage nonRepudiation seul)
+    add("feuille_sans_digitalsignature", "keyUsage du serveur sans digitalSignature",
+        [leaf("ku.local", key_usage={"content_commitment": True}), inter.cert],
+        False, "ku.local")
+
     return cases
 
 
