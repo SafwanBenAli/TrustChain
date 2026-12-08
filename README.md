@@ -12,12 +12,12 @@ pip install -r requirements.txt
 ## Utilisation
 
 ```bash
-python scripts/gen_pki.py                     # génère la hiérarchie et la CRL dans ./pki_out
+python scripts/gen_pki.py           # génère la hiérarchie et la CRL dans ./pki_out
 python scripts/revoke.py pki_out/server.crt   # révoque un certificat, republie la CRL
-python scripts/run_testbench.py               # banc de certificats piégés vs openssl verify
-python scripts/demo_attack.py                 # attaque banque.example : naïf vs TrustChain vs openssl
-python scripts/https_server.py --mtls --crl   # serveur HTTPS local (voir plus bas)
-python -m pytest                              # lance les tests
+python scripts/run_testbench.py     # banc de certificats piégés vs openssl verify
+python scripts/demo_attack.py       # attaque banque.example : naïf vs TrustChain vs openssl
+python scripts/https_server.py --mtls --crl  # serveur HTTPS local (voir plus bas)
+python -m pytest                    # lance les tests
 ```
 
 ## Arborescence
@@ -37,7 +37,7 @@ tests/             tests pytest
 ## Avancement
 
 - [x] 1. Hiérarchie de certificats (racine hors ligne, intermédiaire, feuilles)
-- [X] 2. Validateur de chaîne (signatures, dates, basicConstraints, pathLen, SAN)
+- [x] 2. Validateur de chaîne (signatures, dates, basicConstraints, pathLen, SAN)
 - [x] 3. Révocation par CRL
 - [x] 4. Banc de test de certificats piégés + comparaison avec `openssl verify`
 - [x] 5. Serveur HTTPS local et authentification mutuelle
@@ -55,12 +55,14 @@ tests/             tests pytest
 | CRL | émise par l'intermédiaire, 7 jours, cRLNumber + cRLReason | liste courte et fraîche ; périmée = refusée |
 | Contrôle CRL | signature, cRLSign, last/nextUpdate, n° de série | une CRL falsifiée ou ancienne ne doit pas compter |
 | Nom d'hôte | subjectAltName obligatoire, pas de repli sur le CN | RFC 6125, comme les navigateurs |
+| Extensions critiques | refus de toute extension critique non interprétée | RFC 5280 §4.2 |
+| Algorithme accepté | ECDSA seul, tout autre refusé | la PKI n'émet que de l'ECDSA ; pas de code non testé |
 | TLS | 1.3 minimum, client et serveur | versions antérieures inutiles en local |
 | Authentification mutuelle | CERT_REQUIRED, racine TrustChain seule, CRL du certificat client | un client révoqué ou d'une autre PKI est refusé |
 
 ## Banc de test
 
-`scripts/run_testbench.py` soumet 14 cas (1 valide, 13 piégés) à TrustChain et à
+`scripts/run_testbench.py` soumet 16 cas (1 valide, 15 piégés) à TrustChain et à
 `openssl verify` (mêmes racines, nom d'hôte, usage et CRL) :
 
 | Cas | Attendu | TrustChain | OpenSSL |
@@ -79,6 +81,8 @@ tests/             tests pytest
 | autorité sans basicConstraints | refusé | refusé | refusé (error 79) |
 | mauvais usage (clientAuth pour un serveur) | refusé | refusé | refusé (error 26) |
 | sans subjectAltName (nom dans le CN) | refusé | refusé | **accepté** |
+| extension critique inconnue | refusé | refusé | refusé (error 34) |
+| certificat final sans digitalSignature | refusé | refusé | refusé (error 26) |
 
 Seule divergence : sans SAN, OpenSSL retombe sur le CN ; TrustChain l'exige.
 
