@@ -58,18 +58,30 @@ def _hostname_in_san(cert: x509.Certificate, hostname: str) -> bool:
     return hostname.lower() in [n.lower() for n in san.get_values_for_type(x509.DNSName)]
 
 
+def _is_ca(cert: x509.Certificate) -> bool:
+    try:
+        bc = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
+    except x509.ExtensionNotFound:
+        return False
+    return bc.ca
+
+
 def naive_validate_chain(
     chain: Sequence[x509.Certificate],
     trusted_roots: Sequence[x509.Certificate],
     *,
     expected_hostname: str | None = None,
     now: dt.datetime | None = None,
+    check_basic_constraints: bool = False,
 ) -> ValidationResult:
     """Validateur volontairement vulnérable.
 
     Il vérifie les signatures, le chaînage des noms, les dates et le nom
     d'hôte, mais pas si chaque émetteur a le droit d'être une autorité
     (basicConstraints, keyUsage keyCertSign, pathLen).
+
+    `check_basic_constraints=True` ajoute ce seul contrôle : c'est la
+    correction minimale, qui suffit à bloquer l'attaque.
     """
     now = now or dt.datetime.now(dt.timezone.utc)
     if not chain:
@@ -85,6 +97,10 @@ def naive_validate_chain(
             return ValidationResult(False, f"'{cert.subject.rfc4514_string()}' hors validité")
 
     for subj, issuer in zip(full_chain, full_chain[1:]):
+        if check_basic_constraints and not _is_ca(issuer):
+            return ValidationResult(
+                False, f"'{issuer.subject.rfc4514_string()}' n'est pas une autorité (CA=False)"
+            )
         try:
             subj.verify_directly_issued_by(issuer)  # noms + signature, rien d'autre
         except (InvalidSignature, ValueError, TypeError) as exc:

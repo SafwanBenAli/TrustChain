@@ -101,3 +101,23 @@ def test_naif_refuse_un_mauvais_nom(h):
         [h.server.cert, h.intermediate.cert], [h.root.cert], expected_hostname="autre.example"
     )
     assert not res.valid
+
+
+# --- correction minimale ----------------------------------------------------------
+
+
+def test_correction_basic_constraints_bloque_l_attaque(h, chain):
+    res = attack.naive_validate_chain(
+        chain, [h.root.cert], expected_hostname="banque.example",
+        check_basic_constraints=True,
+    )
+    assert not res.valid
+    assert "CA=False" in res.reason
+
+
+def test_correction_accepte_toujours_une_chaine_legitime(h):
+    res = attack.naive_validate_chain(
+        [h.server.cert, h.intermediate.cert], [h.root.cert],
+        expected_hostname="localhost", check_basic_constraints=True,
+    )
+    assert res.valid, res.reason
