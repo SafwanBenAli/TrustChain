@@ -1,4 +1,4 @@
-"""Tests de trustchain.tls : serveur HTTPS local."""
+"""Tests de trustchain.tls : serveur HTTPS local et authentification mutuelle."""
 
 import http.client
 import ssl
@@ -43,8 +43,8 @@ def get(port, ctx, host="localhost"):
         conn.close()
 
 
-def serve(d):
-    return tls.make_https_server(tls.server_context(d / "server-chain.pem", d / "server.key"), port=0)
+def serve(d, **kw):
+    return tls.make_https_server(tls.server_context(d / "server-chain.pem", d / "server.key", **kw), port=0)
 
 
 # --- contextes ------------------------------------------------------------------
@@ -69,7 +69,7 @@ def test_https_racine_de_confiance(d):
     with tls.running_server(serve(d)) as port:
         status, body, version = get(port, tls.client_context(d / "root.crt"))
     assert status == 200
-    assert "Bonjour" in body
+    assert "Client anonyme" in body
     assert version == "TLSv1.3"
 
 
@@ -84,3 +84,43 @@ def test_https_racine_inconnue(d, autre):
     with tls.running_server(serve(d)) as port:
         with pytest.raises(ssl.SSLCertVerificationError):
             get(port, tls.client_context(autre / "root.crt"))
+
+
+# --- authentification mutuelle -------------------------------------------------
+
+
+def client_ctx(d, who="client", ca_dir=None):
+    return tls.client_context(
+        (ca_dir or d) / "root.crt", cert=d / f"{who}-chain.pem", key=d / f"{who}.key"
+    )
+
+
+def test_mtls_exige_un_certificat_client(d):
+    ctx = tls.server_context(d / "server-chain.pem", d / "server.key", client_ca=d / "root.crt")
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
+
+
+def test_mtls_client_authentifie(d):
+    with tls.running_server(serve(d, client_ca=d / "root.crt")) as port:
+        status, body, _ = get(port, client_ctx(d))
+    assert status == 200
+    assert "Client authentifié : client@trustchain.local" in body
+
+
+def test_mtls_client_sans_certificat_refuse(d):
+    with tls.running_server(serve(d, client_ca=d / "root.crt")) as port:
+        with pytest.raises(OSError):  # ssl.SSLError ou connexion coupée
+            get(port, tls.client_context(d / "root.crt"))
+
+
+def test_mtls_client_d_une_autre_pki_refuse(d, autre):
+    with tls.running_server(serve(d, client_ca=d / "root.crt")) as port:
+        with pytest.raises(OSError):
+            get(port, client_ctx(autre, ca_dir=d))
+
+
+def test_mtls_certificat_serveur_refuse_comme_client(d):
+    # EKU serverAuth seulement : OpenSSL refuse l'usage client
+    with tls.running_server(serve(d, client_ca=d / "root.crt")) as port:
+        with pytest.raises(OSError):
+            get(port, client_ctx(d, who="server"))
