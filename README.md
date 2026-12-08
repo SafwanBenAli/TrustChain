@@ -15,6 +15,7 @@ pip install -r requirements.txt
 python scripts/gen_pki.py           # génère la hiérarchie et la CRL dans ./pki_out
 python scripts/revoke.py pki_out/server.crt   # révoque un certificat, republie la CRL
 python scripts/run_testbench.py     # banc de certificats piégés vs openssl verify
+python scripts/demo_attack.py       # attaque banque.example : naïf vs TrustChain vs openssl
 python -m pytest                    # lance les tests
 ```
 
@@ -26,6 +27,7 @@ trustchain/        code du projet
   validator.py     Validateur de chaîne de confiance
   crl.py           Révocation : CRL publiée par l'intermédiaire
   testbench.py     Banc de certificats piégés, comparaison avec openssl verify
+  attack.py        Attaque : certificat final utilisé comme autorité
 scripts/           scripts en ligne de commande
 tests/             tests pytest
 ```
@@ -37,7 +39,7 @@ tests/             tests pytest
 - [x] 3. Révocation par CRL
 - [x] 4. Banc de test de certificats piégés + comparaison avec `openssl verify`
 - [ ] 5. Serveur HTTPS local et authentification mutuelle
-- [ ] Attaque : certificat final utilisé comme autorité (banque.example)
+- [x] Attaque : certificat final utilisé comme autorité (banque.example)
 - [ ] Extensions : OCSP, Certificate Transparency, chaîne ML-DSA
 
 ## Choix techniques
@@ -75,3 +77,27 @@ tests/             tests pytest
 | sans subjectAltName (nom dans le CN) | refusé | refusé | **accepté** |
 
 Seule divergence : sans SAN, OpenSSL retombe sur le CN ; TrustChain l'exige.
+
+## Attaque : certificat final utilisé comme autorité
+
+L'attaquant possède un certificat final légitime (celui du serveur, `CA=False`)
+et sa clé privée. Il s'en sert pour signer un faux certificat `banque.example`.
+Toutes les signatures de la chaîne sont valides : seule l'extension
+basicConstraints du certificat serveur interdit de l'utiliser comme autorité.
+
+```
+faux banque.example  <--  serveur (CA=False)  <--  intermédiaire  <--  racine
+```
+
+`python scripts/demo_attack.py` soumet la chaîne forgée à quatre validateurs :
+
+| Validateur | Verdict | Motif |
+|---|---|---|
+| naïf (signatures, dates, noms, SAN) | **accepté** | aucun contrôle des droits d'autorité |
+| naïf + contrôle basicConstraints | refusé | le serveur n'est pas une autorité (CA=False) |
+| TrustChain | refusé | Émetteur sans CA=True |
+| `openssl verify` | refusé | error 79 : invalid CA certificate |
+
+La correction minimale tient en un seul contrôle : pour chaque émetteur de la
+chaîne, exiger basicConstraints avec `CA=True`. Cette erreur a réellement
+existé (Internet Explorer, 2002, et plusieurs bibliothèques TLS).
