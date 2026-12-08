@@ -73,12 +73,15 @@ def issue_certificate(
     not_after: dt.datetime | None = None,
     validity_days: int = LEAF_VALIDITY_DAYS,
     include_basic_constraints: bool = True,
+    extra_extensions: list[tuple[x509.ExtensionType, bool]] | None = None,
     signing_key=None,
 ) -> x509.Certificate:
     """Émet un certificat. `issuer=None` produit un certificat auto-signé.
 
     `signing_key` permet de forcer une clé de signature différente de celle
     de l'émetteur (utile pour fabriquer un certificat à signature invalide).
+    `extra_extensions` ajoute des extensions quelconques, sous la forme
+    (extension, critique).
     """
     if issuer is None:
         issuer_name = subject
@@ -148,6 +151,9 @@ def issue_certificate(
             x509.SubjectAlternativeName([x509.DNSName(n) for n in san_dns]),
             critical=False,
         )
+
+    for extension, critical in extra_extensions or []:
+        builder = builder.add_extension(extension, critical=critical)
 
     return builder.sign(sign_key, hashes.SHA256())
 

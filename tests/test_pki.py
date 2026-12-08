@@ -164,6 +164,16 @@ def test_pas_d_eku_ni_de_san_par_defaut(ca):
         with pytest.raises(x509.ExtensionNotFound):
             ext(cert, cls)
 
+def test_extension_supplementaire(ca):
+    oid = x509.ObjectIdentifier("1.3.6.1.4.1.55555.1")
+    cert = pki.issue_certificate(
+        pki.make_name("f"), pki.generate_key(), ca,
+        extra_extensions=[(x509.UnrecognizedExtension(oid, b"\x05\x00"), True)],
+    )
+    e = cert.extensions.get_extension_for_oid(oid)
+    assert e.critical and e.value.value == b"\x05\x00"
+
+
 # --- racine et intermédiaire --------------------------------------------------
 
 
