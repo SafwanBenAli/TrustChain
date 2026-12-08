@@ -1,6 +1,7 @@
 """Tests de trustchain.attack : certificat final utilisé comme autorité."""
 
 import datetime as dt
+import shutil
 
 import pytest
 from cryptography import x509
@@ -121,3 +122,20 @@ def test_correction_accepte_toujours_une_chaine_legitime(h):
         expected_hostname="localhost", check_basic_constraints=True,
     )
     assert res.valid, res.reason
+
+
+# --- scénario complet -------------------------------------------------------------
+
+
+def test_scenario_naif_accepte_trustchain_refuse(h):
+    r = attack.run_attack(h, with_openssl=False)
+    assert r.naive.valid
+    assert not r.naive_fixed.valid
+    assert not r.trustchain.valid
+    assert r.openssl is None
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl absent")
+def test_scenario_openssl_refuse(h):
+    r = attack.run_attack(h)
+    assert r.openssl is not None and not r.openssl.valid

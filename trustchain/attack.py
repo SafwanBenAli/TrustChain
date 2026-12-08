@@ -16,6 +16,7 @@ années 2000.
 from __future__ import annotations
 
 import datetime as dt
+from dataclasses import dataclass
 from typing import Sequence
 
 from cryptography import x509
@@ -23,7 +24,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from trustchain import pki
-from trustchain.validator import ValidationResult
+from trustchain.testbench import TrapCase, openssl_available, run_openssl
+from trustchain.validator import ValidationResult, validate_chain
 
 TARGET_HOSTNAME = "banque.example"
 
@@ -112,3 +114,43 @@ def naive_validate_chain(
         return ValidationResult(False, f"Nom d'hôte '{expected_hostname}' absent du SAN")
 
     return ValidationResult(True, "Chaîne acceptée (sans contrôle des droits d'autorité)")
+
+
+# --- Scénario complet ---------------------------------------------------------------
+
+
+@dataclass
+class AttackResult:
+    forged: pki.Identity
+    chain: list[x509.Certificate]
+    naive: ValidationResult
+    naive_fixed: ValidationResult
+    trustchain: ValidationResult
+    openssl: ValidationResult | None  # None si openssl est absent
+
+
+def run_attack(h: pki.Hierarchy | None = None, *, with_openssl: bool = True) -> AttackResult:
+    """Forge le faux certificat avec le certificat serveur et le soumet aux validateurs."""
+    h = h or pki.build_hierarchy()
+    forged = forge_certificate(h.server)
+    chain = [forged.cert, h.server.cert, h.intermediate.cert]
+    roots = [h.root.cert]
+
+    naive = naive_validate_chain(chain, roots, expected_hostname=TARGET_HOSTNAME)
+    naive_fixed = naive_validate_chain(
+        chain, roots, expected_hostname=TARGET_HOSTNAME, check_basic_constraints=True
+    )
+    trustchain = validate_chain(
+        chain,
+        roots,
+        expected_hostname=TARGET_HOSTNAME,
+        required_eku=ExtendedKeyUsageOID.SERVER_AUTH,
+    )
+    openssl = None
+    if with_openssl and openssl_available():
+        case = TrapCase(
+            "attaque", "faux banque.example", chain, roots, expected_valid=False,
+            hostname=TARGET_HOSTNAME, eku=ExtendedKeyUsageOID.SERVER_AUTH,
+        )
+        openssl = run_openssl(case)
+    return AttackResult(forged, chain, naive, naive_fixed, trustchain, openssl)
