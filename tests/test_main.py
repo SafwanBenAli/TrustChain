@@ -34,5 +34,10 @@ def test_dossier_choisi(tmp_path):
     assert (tmp_path / "pki" / "server-chain.pem").exists()
 
 
+def test_etape_banc_de_test(demo):
+    assert "ÉTAPE 2" in demo
+    assert "TrustChain conforme au verdict attendu : 16/16" in demo
+
+
 def test_bilan(demo):
-    assert "1/1 étapes réussies" in demo
+    assert "2/2 étapes réussies" in demo

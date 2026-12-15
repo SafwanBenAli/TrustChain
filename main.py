@@ -1,7 +1,8 @@
 """Démonstration complète de TrustChain : python main.py
 
 Lance, dans l'ordre, tout ce que fait le projet et affiche un bilan :
-  1. hiérarchie de certificats (racine, intermédiaire, serveur, client).
+  1. hiérarchie de certificats (racine, intermédiaire, serveur, client) ;
+  2. banc de certificats piégés, comparé à openssl verify.
 
 Options :
   dossier        où écrire la PKI de démonstration (défaut : dossier temporaire)
@@ -15,6 +16,7 @@ from cryptography import x509
 
 from trustchain import pki
 from trustchain.crl import create_crl, save_crl
+from trustchain.testbench import build_cases, format_report, run_bench
 
 
 def title(n: int, text: str) -> None:
@@ -40,6 +42,22 @@ def step_pki(out: Path) -> tuple[pki.Hierarchy, bool, str]:
     return h, ok, "racine, intermédiaire, serveur, client et CRL générés"
 
 
+# --- Étape 2 : banc de test ---------------------------------------------------------
+
+
+def step_testbench(h: pki.Hierarchy) -> tuple[bool, str]:
+    title(2, "Banc de certificats piégés : TrustChain contre openssl verify")
+    rows = run_bench(build_cases(h))
+    table, _, rest = format_report(rows).partition("\nMotifs :")
+    print(table)
+    print("\n".join(rest.strip().splitlines()[-2:]))
+    ok = sum(r.trustchain_ok for r in rows)
+    detail = f"TrustChain {ok}/{len(rows)}"
+    if rows and rows[0].openssl is not None:
+        detail += f", OpenSSL {sum(bool(r.openssl_ok) for r in rows)}/{len(rows)}"
+    return ok == len(rows), detail
+
+
 # --- Bilan ------------------------------------------------------------------------
 
 
@@ -56,6 +74,7 @@ def main() -> int:
     try:
         h, ok, detail = step_pki(out)
         results.append(("Hiérarchie", ok, detail))
+        results.append(("Banc de test", *step_testbench(h)))
     finally:
         if tmp is not None:
             tmp.cleanup()
