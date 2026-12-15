@@ -39,5 +39,11 @@ def test_etape_banc_de_test(demo):
     assert "TrustChain conforme au verdict attendu : 16/16" in demo
 
 
+def test_etape_attaque(demo):
+    assert "ÉTAPE 3" in demo
+    assert "validateur naïf (sans basicConstraints) : ACCEPTÉ" in demo
+    assert "validateur TrustChain                    : REFUSÉ" in demo
+
+
 def test_bilan(demo):
-    assert "2/2 étapes réussies" in demo
+    assert "3/3 étapes réussies" in demo

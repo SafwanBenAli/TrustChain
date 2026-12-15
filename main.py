@@ -2,7 +2,8 @@
 
 Lance, dans l'ordre, tout ce que fait le projet et affiche un bilan :
   1. hiérarchie de certificats (racine, intermédiaire, serveur, client) ;
-  2. banc de certificats piégés, comparé à openssl verify.
+  2. banc de certificats piégés, comparé à openssl verify ;
+  3. attaque banque.example : validateur naïf contre TrustChain.
 
 Options :
   dossier        où écrire la PKI de démonstration (défaut : dossier temporaire)
@@ -15,12 +16,19 @@ from pathlib import Path
 from cryptography import x509
 
 from trustchain import pki
+from trustchain.attack import TARGET_HOSTNAME, run_attack
 from trustchain.crl import create_crl, save_crl
 from trustchain.testbench import build_cases, format_report, run_bench
 
 
 def title(n: int, text: str) -> None:
     print(f"\n{'=' * 70}\n  ÉTAPE {n} — {text}\n{'=' * 70}\n")
+
+
+def verdict(res) -> str:
+    if res is None:
+        return "non testé (openssl absent)"
+    return ("ACCEPTÉ  " if res.valid else "REFUSÉ   ") + res.reason
 
 
 # --- Étape 1 : hiérarchie ---------------------------------------------------------
@@ -58,6 +66,25 @@ def step_testbench(h: pki.Hierarchy) -> tuple[bool, str]:
     return ok == len(rows), detail
 
 
+# --- Étape 3 : attaque --------------------------------------------------------------
+
+
+def step_attack(h: pki.Hierarchy) -> tuple[bool, str]:
+    title(3, f"Attaque : faux {TARGET_HOSTNAME} signé avec le certificat serveur")
+    r = run_attack(h)
+    print("  Chaîne présentée :")
+    for i, c in enumerate(r.chain):
+        print(f"    [{i}] {c.subject.rfc4514_string()}")
+    print("\n  Verdicts :")
+    print(f"    validateur naïf (sans basicConstraints) : {verdict(r.naive)}")
+    print(f"    naïf + contrôle basicConstraints         : {verdict(r.naive_fixed)}")
+    print(f"    validateur TrustChain                    : {verdict(r.trustchain)}")
+    print(f"    openssl verify                           : {verdict(r.openssl)}")
+    blocked = [v for v in (r.naive_fixed, r.trustchain, r.openssl) if v is not None]
+    ok = r.naive.valid and not any(v.valid for v in blocked)
+    return ok, f"naïf accepte, {len(blocked)} validateurs refusent"
+
+
 # --- Bilan ------------------------------------------------------------------------
 
 
@@ -75,6 +102,7 @@ def main() -> int:
         h, ok, detail = step_pki(out)
         results.append(("Hiérarchie", ok, detail))
         results.append(("Banc de test", *step_testbench(h)))
+        results.append(("Attaque", *step_attack(h)))
     finally:
         if tmp is not None:
             tmp.cleanup()
