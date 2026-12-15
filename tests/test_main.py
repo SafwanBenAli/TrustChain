@@ -55,3 +55,9 @@ def test_etape_https(demo):
 def test_sans_tests_saute_pytest(demo):
     assert "ÉTAPE 5" not in demo
     assert "4/4 étapes réussies" in demo
+
+
+def test_pause_attend_entree():
+    r = run("--pause", stdin="\n" * 5)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.count("[Entrée] pour continuer") == 4

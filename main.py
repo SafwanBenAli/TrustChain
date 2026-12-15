@@ -8,6 +8,7 @@ Lance, dans l'ordre, tout ce que fait le projet et affiche un bilan :
   5. tests automatiques (pytest).
 
 Options :
+  --pause        attend Entrée entre les étapes (pour la soutenance)
   --sans-tests   saute l'étape 5
   dossier        où écrire la PKI de démonstration (défaut : dossier temporaire)
 """
@@ -26,10 +27,20 @@ from trustchain.crl import create_crl, revoke, save_crl
 from trustchain.testbench import build_cases, format_report, run_bench
 
 ROOT = Path(__file__).resolve().parent
+PAUSE = "--pause" in sys.argv[1:]
 
 
 def title(n: int, text: str) -> None:
     print(f"\n{'=' * 70}\n  ÉTAPE {n} — {text}\n{'=' * 70}\n")
+
+
+def pause() -> None:
+    if not PAUSE:
+        return
+    try:
+        input("\n[Entrée] pour continuer… ")
+    except EOFError:
+        pass
 
 
 def verdict(res) -> str:
@@ -126,6 +137,7 @@ def step_https(h: pki.Hierarchy, out: Path) -> tuple[bool, str]:
         print(f"  a) client sans certificat :\n      {text}\n")
         b, text = request(port, client)
         print(f"  b) client avec certificat :\n      {text}")
+    pause()
 
     print("\n  c) l'intermédiaire révoque le certificat client et republie sa CRL")
     crl = revoke(create_crl(h.intermediate), h.intermediate, h.client.cert)
@@ -166,10 +178,14 @@ def main() -> int:
     try:
         h, ok, detail = step_pki(out)
         results.append(("Hiérarchie", ok, detail))
+        pause()
         results.append(("Banc de test", *step_testbench(h)))
+        pause()
         results.append(("Attaque", *step_attack(h)))
+        pause()
         results.append(("HTTPS + mTLS + CRL", *step_https(h, out)))
         if "--sans-tests" not in sys.argv[1:]:
+            pause()
             results.append(("Tests pytest", *step_pytest()))
     finally:
         if tmp is not None:
