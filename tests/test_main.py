@@ -1,0 +1,38 @@
+"""Tests de main.py : la démonstration complète tourne et réussit."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def run(*args, stdin=None):
+    return subprocess.run(
+        [sys.executable, "main.py", *args],
+        cwd=ROOT, capture_output=True, text=True, timeout=120, input=stdin,
+    )
+
+
+@pytest.fixture(scope="module")
+def demo():
+    r = run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout
+
+
+def test_etape_hierarchie(demo):
+    assert "ÉTAPE 1" in demo
+    assert "CN=TrustChain Root CA" in demo and "[CA, pathLen=0]" in demo
+
+
+def test_dossier_choisi(tmp_path):
+    r = run(str(tmp_path / "pki"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (tmp_path / "pki" / "server-chain.pem").exists()
+
+
+def test_bilan(demo):
+    assert "1/1 étapes réussies" in demo
