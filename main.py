@@ -3,21 +3,23 @@
 Lance, dans l'ordre, tout ce que fait le projet et affiche un bilan :
   1. hiérarchie de certificats (racine, intermédiaire, serveur, client) ;
   2. banc de certificats piégés, comparé à openssl verify ;
-  3. attaque banque.example : validateur naïf contre TrustChain.
+  3. attaque banque.example : validateur naïf contre TrustChain ;
+  4. serveur HTTPS avec authentification mutuelle et révocation par CRL.
 
 Options :
   dossier        où écrire la PKI de démonstration (défaut : dossier temporaire)
 """
 
+import http.client
 import sys
 import tempfile
 from pathlib import Path
 
 from cryptography import x509
 
-from trustchain import pki
+from trustchain import pki, tls
 from trustchain.attack import TARGET_HOSTNAME, run_attack
-from trustchain.crl import create_crl, save_crl
+from trustchain.crl import create_crl, revoke, save_crl
 from trustchain.testbench import build_cases, format_report, run_bench
 
 
@@ -85,6 +87,52 @@ def step_attack(h: pki.Hierarchy) -> tuple[bool, str]:
     return ok, f"naïf accepte, {len(blocked)} validateurs refusent"
 
 
+# --- Étape 4 : HTTPS ----------------------------------------------------------------
+
+
+def request(port: int, ctx) -> tuple[int | str, str]:
+    conn = http.client.HTTPSConnection("localhost", port, context=ctx, timeout=5)
+    try:
+        conn.request("GET", "/")
+        resp = conn.getresponse()
+        body = resp.read().decode().strip().replace("\n", "\n      ")
+        return resp.status, f"HTTP {resp.status}\n      {body}"
+    except OSError as exc:
+        return "refusé", f"REFUSÉ pendant le handshake TLS : {exc}"
+    finally:
+        conn.close()
+
+
+def serve(out: Path):
+    ctx = tls.server_context(out / "server-chain.pem", out / "server.key",
+                             client_ca=out / "root.crt", crl=out / "intermediate.crl")
+    server = tls.make_https_server(ctx, port=0, client_check=tls.client_check_from_dir(out))
+    return tls.running_server(server)
+
+
+def step_https(h: pki.Hierarchy, out: Path) -> tuple[bool, str]:
+    title(4, "Serveur HTTPS avec authentification mutuelle et CRL")
+    anonyme = tls.client_context(out / "root.crt")
+    client = tls.client_context(out / "root.crt", cert=out / "client-chain.pem",
+                                key=out / "client.key")
+    with serve(out) as port:
+        print(f"  Serveur sur https://localhost:{port}/ (TLS 1.3, certificat client exigé)\n")
+        a, text = request(port, anonyme)
+        print(f"  a) client sans certificat :\n      {text}\n")
+        b, text = request(port, client)
+        print(f"  b) client avec certificat :\n      {text}")
+
+    print("\n  c) l'intermédiaire révoque le certificat client et republie sa CRL")
+    crl = revoke(create_crl(h.intermediate), h.intermediate, h.client.cert)
+    save_crl(crl, out / "intermediate.crl")
+    with serve(out) as port:
+        print("     serveur relancé avec la nouvelle CRL\n")
+        d, text = request(port, client)
+        print(f"  d) même client, après révocation :\n      {text}")
+    ok = (a, b, d) == ("refusé", 200, "refusé")
+    return ok, f"anonyme {a}, client {b}, client révoqué {d}"
+
+
 # --- Bilan ------------------------------------------------------------------------
 
 
@@ -103,6 +151,7 @@ def main() -> int:
         results.append(("Hiérarchie", ok, detail))
         results.append(("Banc de test", *step_testbench(h)))
         results.append(("Attaque", *step_attack(h)))
+        results.append(("HTTPS + mTLS + CRL", *step_https(h, out)))
     finally:
         if tmp is not None:
             tmp.cleanup()

@@ -45,5 +45,11 @@ def test_etape_attaque(demo):
     assert "validateur TrustChain                    : REFUSÉ" in demo
 
 
+def test_etape_https(demo):
+    assert "ÉTAPE 4" in demo
+    assert "Client authentifié : client@trustchain.local" in demo
+    assert "anonyme refusé, client 200, client révoqué refusé" in demo
+
+
 def test_bilan(demo):
-    assert "3/3 étapes réussies" in demo
+    assert "4/4 étapes réussies" in demo
