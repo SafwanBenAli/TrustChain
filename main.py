@@ -4,13 +4,16 @@ Lance, dans l'ordre, tout ce que fait le projet et affiche un bilan :
   1. hiérarchie de certificats (racine, intermédiaire, serveur, client) ;
   2. banc de certificats piégés, comparé à openssl verify ;
   3. attaque banque.example : validateur naïf contre TrustChain ;
-  4. serveur HTTPS avec authentification mutuelle et révocation par CRL.
+  4. serveur HTTPS avec authentification mutuelle et révocation par CRL ;
+  5. tests automatiques (pytest).
 
 Options :
+  --sans-tests   saute l'étape 5
   dossier        où écrire la PKI de démonstration (défaut : dossier temporaire)
 """
 
 import http.client
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -21,6 +24,8 @@ from trustchain import pki, tls
 from trustchain.attack import TARGET_HOSTNAME, run_attack
 from trustchain.crl import create_crl, revoke, save_crl
 from trustchain.testbench import build_cases, format_report, run_bench
+
+ROOT = Path(__file__).resolve().parent
 
 
 def title(n: int, text: str) -> None:
@@ -133,6 +138,18 @@ def step_https(h: pki.Hierarchy, out: Path) -> tuple[bool, str]:
     return ok, f"anonyme {a}, client {b}, client révoqué {d}"
 
 
+# --- Étape 5 : tests automatiques -------------------------------------------------
+
+
+def step_pytest() -> tuple[bool, str]:
+    title(5, "Tests automatiques (pytest)")
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=ROOT,
+                       capture_output=True, text=True)
+    lines = r.stdout.strip().splitlines()
+    print(f"  {lines[-1] if lines else r.stderr.strip()}")
+    return r.returncode == 0, lines[-1] if lines else "pytest n'a rien affiché"
+
+
 # --- Bilan ------------------------------------------------------------------------
 
 
@@ -152,6 +169,8 @@ def main() -> int:
         results.append(("Banc de test", *step_testbench(h)))
         results.append(("Attaque", *step_attack(h)))
         results.append(("HTTPS + mTLS + CRL", *step_https(h, out)))
+        if "--sans-tests" not in sys.argv[1:]:
+            results.append(("Tests pytest", *step_pytest()))
     finally:
         if tmp is not None:
             tmp.cleanup()

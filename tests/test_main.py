@@ -10,8 +10,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def run(*args, stdin=None):
+    # --sans-tests : sinon main.py relancerait pytest depuis pytest
     return subprocess.run(
-        [sys.executable, "main.py", *args],
+        [sys.executable, "main.py", "--sans-tests", *args],
         cwd=ROOT, capture_output=True, text=True, timeout=120, input=stdin,
     )
 
@@ -51,5 +52,6 @@ def test_etape_https(demo):
     assert "anonyme refusé, client 200, client révoqué refusé" in demo
 
 
-def test_bilan(demo):
+def test_sans_tests_saute_pytest(demo):
+    assert "ÉTAPE 5" not in demo
     assert "4/4 étapes réussies" in demo
