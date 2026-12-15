@@ -11,6 +11,15 @@ pip install -r requirements.txt
 
 ## Utilisation
 
+Tout le projet en une commande (hiérarchie, banc de test, attaque, HTTPS, tests) :
+
+```bash
+python main.py              # démonstration complète puis bilan
+python main.py --pause      # Entrée entre les étapes, pour la soutenance
+```
+
+Chaque partie peut aussi être lancée seule :
+
 ```bash
 python scripts/gen_pki.py           # génère la hiérarchie et la CRL dans ./pki_out
 python scripts/revoke.py pki_out/server.crt   # révoque un certificat, republie la CRL
@@ -23,6 +32,7 @@ python -m pytest                    # lance les tests
 ## Arborescence
 
 ```
+main.py            démonstration complète du projet
 trustchain/        code du projet
   pki.py           Hiérarchie : racine, intermédiaire, certificats serveur et client
   validator.py     Validateur de chaîne de confiance
