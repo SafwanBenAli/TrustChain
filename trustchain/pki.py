@@ -6,6 +6,8 @@ Hiérarchie :
 
 Choix :
 - ECDSA P-256 avec SHA-256 (signatures courtes, standard dans TLS).
+  ML-DSA (FIPS 204, post-quantique) est aussi disponible pour comparer :
+  `build_hierarchy(algorithm="ml-dsa-65")`.
 - Racine : pathLen=1 (elle ne peut signer qu'un niveau d'autorité en dessous).
 - Intermédiaire : pathLen=0 (elle ne peut signer que des certificats finaux).
 - Certificats finaux : CA=False, keyUsage digitalSignature, extendedKeyUsage
@@ -24,7 +26,7 @@ from pathlib import Path
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 # Durées de validité (en jours)
@@ -32,17 +34,37 @@ ROOT_VALIDITY_DAYS = 3650          # 10 ans
 INTERMEDIATE_VALIDITY_DAYS = 1825  # 5 ans
 LEAF_VALIDITY_DAYS = 365           # 1 an
 
+# Algorithmes de signature disponibles : nom -> fabrique de clé privée
+DEFAULT_ALGORITHM = "ecdsa-p256"
+KEY_FACTORIES = {
+    "ecdsa-p256": lambda: ec.generate_private_key(ec.SECP256R1()),
+    "ml-dsa-44": mldsa.MLDSA44PrivateKey.generate,
+    "ml-dsa-65": mldsa.MLDSA65PrivateKey.generate,
+    "ml-dsa-87": mldsa.MLDSA87PrivateKey.generate,
+}
+
 
 @dataclass
 class Identity:
     """Un certificat et sa clé privée."""
 
     cert: x509.Certificate
-    key: ec.EllipticCurvePrivateKey
+    key: ec.EllipticCurvePrivateKey  # ou clé ML-DSA (voir KEY_FACTORIES)
 
 
-def generate_key() -> ec.EllipticCurvePrivateKey:
-    return ec.generate_private_key(ec.SECP256R1())
+def generate_key(algorithm: str = DEFAULT_ALGORITHM):
+    try:
+        return KEY_FACTORIES[algorithm]()
+    except KeyError:
+        raise ValueError(
+            f"Algorithme inconnu : {algorithm} (choix : {', '.join(KEY_FACTORIES)})"
+        ) from None
+
+
+def signature_hash(private_key) -> hashes.HashAlgorithm | None:
+    """Condensat à passer à `sign` : SHA-256 pour ECDSA, aucun pour ML-DSA
+    (ML-DSA « pur » signe le message entier, sans pré-hachage)."""
+    return hashes.SHA256() if isinstance(private_key, ec.EllipticCurvePrivateKey) else None
 
 
 def make_name(common_name: str, org: str = "TrustChain") -> x509.Name:
@@ -155,14 +177,16 @@ def issue_certificate(
     for extension, critical in extra_extensions or []:
         builder = builder.add_extension(extension, critical=critical)
 
-    return builder.sign(sign_key, hashes.SHA256())
+    return builder.sign(sign_key, signature_hash(sign_key))
 
 
 # --- Constructeurs de haut niveau -------------------------------------------
 
 
-def create_root_ca(cn: str = "TrustChain Root CA") -> Identity:
-    key = generate_key()
+def create_root_ca(
+    cn: str = "TrustChain Root CA", algorithm: str = DEFAULT_ALGORITHM
+) -> Identity:
+    key = generate_key(algorithm)
     cert = issue_certificate(
         make_name(cn), key, None,
         is_ca=True, path_length=1, validity_days=ROOT_VALIDITY_DAYS,
@@ -170,8 +194,12 @@ def create_root_ca(cn: str = "TrustChain Root CA") -> Identity:
     return Identity(cert, key)
 
 
-def create_intermediate_ca(root: Identity, cn: str = "TrustChain Intermediate CA") -> Identity:
-    key = generate_key()
+def create_intermediate_ca(
+    root: Identity,
+    cn: str = "TrustChain Intermediate CA",
+    algorithm: str = DEFAULT_ALGORITHM,
+) -> Identity:
+    key = generate_key(algorithm)
     cert = issue_certificate(
         make_name(cn), key, root,
         is_ca=True, path_length=0, validity_days=INTERMEDIATE_VALIDITY_DAYS,
@@ -179,8 +207,10 @@ def create_intermediate_ca(root: Identity, cn: str = "TrustChain Intermediate CA
     return Identity(cert, key)
 
 
-def create_server_cert(issuer: Identity, hostnames: list[str]) -> Identity:
-    key = generate_key()
+def create_server_cert(
+    issuer: Identity, hostnames: list[str], algorithm: str = DEFAULT_ALGORITHM
+) -> Identity:
+    key = generate_key(algorithm)
     cert = issue_certificate(
         make_name(hostnames[0]), key, issuer,
         is_ca=False,
@@ -190,8 +220,10 @@ def create_server_cert(issuer: Identity, hostnames: list[str]) -> Identity:
     return Identity(cert, key)
 
 
-def create_client_cert(issuer: Identity, cn: str) -> Identity:
-    key = generate_key()
+def create_client_cert(
+    issuer: Identity, cn: str, algorithm: str = DEFAULT_ALGORITHM
+) -> Identity:
+    key = generate_key(algorithm)
     cert = issue_certificate(
         make_name(cn), key, issuer,
         is_ca=False,
@@ -208,15 +240,18 @@ class Hierarchy:
     client: Identity
 
 
-def build_hierarchy(server_names: list[str] | None = None) -> Hierarchy:
+def build_hierarchy(
+    server_names: list[str] | None = None, algorithm: str = DEFAULT_ALGORITHM
+) -> Hierarchy:
+    """Hiérarchie complète, toutes les clés du même `algorithm`."""
     server_names = server_names or ["localhost", "trustchain.local"]
-    root = create_root_ca()
-    inter = create_intermediate_ca(root)
+    root = create_root_ca(algorithm=algorithm)
+    inter = create_intermediate_ca(root, algorithm=algorithm)
     return Hierarchy(
         root=root,
         intermediate=inter,
-        server=create_server_cert(inter, server_names),
-        client=create_client_cert(inter, "client@trustchain.local"),
+        server=create_server_cert(inter, server_names, algorithm),
+        client=create_client_cert(inter, "client@trustchain.local", algorithm),
     )
 
 

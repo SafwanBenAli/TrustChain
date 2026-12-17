@@ -4,7 +4,8 @@ L'autorité intermédiaire publie une CRL signée qui liste les numéros de sér
 des certificats qu'elle a émis et qui ne doivent plus être acceptés.
 
 Choix :
-- La CRL est signée par la clé de l'intermédiaire (ECDSA P-256 + SHA-256).
+- La CRL est signée par la clé de l'intermédiaire (ECDSA P-256 + SHA-256,
+  ou ML-DSA pour une hiérarchie post-quantique).
 - Durée de validité courte (7 jours) : passé nextUpdate, la CRL est périmée
   et le validateur la refuse plutôt que de faire confiance à une vieille liste.
 - Extensions : cRLNumber (croît à chaque publication) et
@@ -21,9 +22,9 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import serialization
 
-from trustchain.pki import Identity
+from trustchain.pki import Identity, signature_hash
 
 CRL_VALIDITY_DAYS = 7
 
@@ -73,7 +74,8 @@ def create_crl(
             .add_extension(x509.CRLReason(reason), critical=False)
             .build()
         )
-    return builder.sign(signing_key or issuer.key, hashes.SHA256())
+    key = signing_key or issuer.key
+    return builder.sign(key, signature_hash(key))
 
 
 def revoke(
@@ -106,7 +108,7 @@ def revoke(
         .add_extension(x509.CRLReason(reason), critical=False)
         .build()
     )
-    return builder.sign(issuer.key, hashes.SHA256())
+    return builder.sign(issuer.key, signature_hash(issuer.key))
 
 
 # --- Vérification -------------------------------------------------------------

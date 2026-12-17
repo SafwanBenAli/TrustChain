@@ -1,2 +1,2 @@
-cryptography>=42
+cryptography>=51  # ML-DSA (trustchain/pqc.py)
 pytest>=8

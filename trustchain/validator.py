@@ -10,8 +10,8 @@ from typing import Sequence
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import ExtensionOID
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa
+from cryptography.x509.oid import ExtensionOID, SignatureAlgorithmOID
 
 from trustchain.crl import check_revocation
 
@@ -41,27 +41,48 @@ def load_pem_certificates(path: Path) -> list[x509.Certificate]:
     return certs
 
 
-def _verify_signature(cert: x509.Certificate, issuer_cert: x509.Certificate) -> None:
-    """Vérifie la signature ECDSA de `cert` par `issuer_cert`.
+# Clé publique ML-DSA -> OID de signature attendu (RFC 9881)
+_MLDSA_OIDS = {
+    mldsa.MLDSA44PublicKey: SignatureAlgorithmOID.ML_DSA_44,
+    mldsa.MLDSA65PublicKey: SignatureAlgorithmOID.ML_DSA_65,
+    mldsa.MLDSA87PublicKey: SignatureAlgorithmOID.ML_DSA_87,
+}
 
-    La PKI TrustChain n'émet que des certificats ECDSA : tout autre
-    algorithme est refusé plutôt que vérifié par du code jamais testé.
+
+def _verify_signature(cert: x509.Certificate, issuer_cert: x509.Certificate) -> None:
+    """Vérifie la signature de `cert` par `issuer_cert`.
+
+    La PKI TrustChain émet des certificats ECDSA, et ML-DSA pour la chaîne
+    post-quantique : tout autre algorithme est refusé plutôt que vérifié par
+    du code jamais testé. Pour ML-DSA, l'OID annoncé dans le certificat doit
+    correspondre au jeu de paramètres de la clé de l'émetteur.
     """
     pub = issuer_cert.public_key()
-    if not isinstance(pub, ec.EllipticCurvePublicKey) or cert.signature_hash_algorithm is None:
-        raise ValueError(
-            f"Algorithme de signature non supporté pour '{cert.subject.rfc4514_string()}' "
-            f"(seul ECDSA est accepté)"
-        )
+    subject = cert.subject.rfc4514_string()
     try:
-        pub.verify(
-            cert.signature,
-            cert.tbs_certificate_bytes,
-            ec.ECDSA(cert.signature_hash_algorithm),
-        )
+        if isinstance(pub, ec.EllipticCurvePublicKey) and cert.signature_hash_algorithm:
+            pub.verify(
+                cert.signature,
+                cert.tbs_certificate_bytes,
+                ec.ECDSA(cert.signature_hash_algorithm),
+            )
+        elif mldsa_oid := next(
+            (oid for cls, oid in _MLDSA_OIDS.items() if isinstance(pub, cls)), None
+        ):
+            if cert.signature_algorithm_oid != mldsa_oid:
+                raise ValueError(
+                    f"Algorithme de signature de '{subject}' incohérent avec la clé "
+                    f"ML-DSA de son émetteur"
+                )
+            pub.verify(cert.signature, cert.tbs_certificate_bytes)
+        else:
+            raise ValueError(
+                f"Algorithme de signature non supporté pour '{subject}' "
+                f"(seuls ECDSA et ML-DSA sont acceptés)"
+            )
     except InvalidSignature as exc:
         raise ValueError(
-            f"Signature invalide pour '{cert.subject.rfc4514_string()}' "
+            f"Signature invalide pour '{subject}' "
             f"par '{issuer_cert.subject.rfc4514_string()}'"
         ) from exc
 
