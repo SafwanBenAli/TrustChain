@@ -5,11 +5,14 @@ Lance, dans l'ordre, tout ce que fait le projet et affiche un bilan :
   2. banc de certificats piégés, comparé à openssl verify ;
   3. attaque banque.example : validateur naïf contre TrustChain ;
   4. serveur HTTPS avec authentification mutuelle et révocation par CRL ;
-  5. tests automatiques (pytest).
+  5. répondeur OCSP ;
+  6. journal de transparence (arbre de Merkle, preuves d'inclusion) ;
+  7. chaîne ML-DSA et comparaison des tailles avec ECDSA ;
+  8. tests automatiques (pytest).
 
 Options :
   --pause        attend Entrée entre les étapes (pour la soutenance)
-  --sans-tests   saute l'étape 5
+  --sans-tests   saute l'étape 8
   dossier        où écrire la PKI de démonstration (défaut : dossier temporaire)
 """
 
@@ -21,7 +24,7 @@ from pathlib import Path
 
 from cryptography import x509
 
-from trustchain import pki, tls
+from trustchain import ct_log, ocsp, pki, pqc, tls
 from trustchain.attack import TARGET_HOSTNAME, run_attack
 from trustchain.crl import create_crl, revoke, save_crl
 from trustchain.testbench import build_cases, format_report, run_bench
@@ -150,11 +153,83 @@ def step_https(h: pki.Hierarchy, out: Path) -> tuple[bool, str]:
     return ok, f"anonyme {a}, client {b}, client révoqué {d}"
 
 
-# --- Étape 5 : tests automatiques -------------------------------------------------
+# --- Étape 5 : OCSP -----------------------------------------------------------------
+
+
+def step_ocsp(h: pki.Hierarchy) -> tuple[bool, str]:
+    title(5, "Répondeur OCSP de l'intermédiaire")
+    responder = ocsp.OcspResponder(h.intermediate)
+    responder.register(h.server.cert)
+    responder.register(h.client.cert)
+    responder.load_crl(revoke(create_crl(h.intermediate), h.intermediate, h.client.cert))
+    inconnu = pki.create_server_cert(h.intermediate, ["jamais-declare.local"]).cert
+    autre = pki.build_hierarchy()
+
+    cases = [
+        ("certificat serveur", h.server.cert, h.intermediate.cert, "GOOD"),
+        ("certificat client (révoqué par la CRL)", h.client.cert, h.intermediate.cert,
+         "REVOKED"),
+        ("série jamais déclarée", inconnu, h.intermediate.cert, "UNKNOWN"),
+        ("certificat d'une autre PKI", autre.server.cert, autre.intermediate.cert,
+         "UNAUTHORIZED"),
+    ]
+    got = []
+    with tls.running_server(ocsp.make_ocsp_server(responder)) as port:
+        url = f"http://127.0.0.1:{port}/"
+        print(f"  Répondeur sur {url} (requêtes avec nonce, réponses signées et vérifiées)\n")
+        for label, cert, issuer, _ in cases:
+            res = ocsp.query_ocsp(url, cert, issuer)
+            status = res.status.name if res.status else res.reason.rsplit(" ", 1)[-1]
+            got.append(status)
+            print(f"  {label:40s} {'ACCEPTÉ ' if res.ok else 'REFUSÉ  '} {res.reason}")
+    ok = got == [c[3] for c in cases]
+    return ok, " / ".join(got)
+
+
+# --- Étape 6 : Certificate Transparency ----------------------------------------------
+
+
+def step_ct(h: pki.Hierarchy) -> tuple[bool, str]:
+    title(6, "Journal de transparence : arbre de Merkle et preuve d'inclusion")
+    log = ct_log.CTLogServer("TrustChain Log")
+    for i in range(5):
+        log.add_chain(pki.create_server_cert(h.intermediate, [f"site{i}.example"]).cert,
+                      h.intermediate.cert)
+    sct = log.add_chain(h.server.cert, h.intermediate.cert)
+    for i in range(5, 11):
+        log.add_chain(pki.create_server_cert(h.intermediate, [f"site{i}.example"]).cert,
+                      h.intermediate.cert)
+    sth = log.get_sth()
+    proof = log.get_proof_by_hash(ct_log.certificate_leaf_hash(h.server.cert, sct),
+                                  sth.tree_size)
+    print(f"  {sth.tree_size} certificats journalisés, racine {sth.root_hash.hex()[:32]}…")
+    print(f"  preuve d'inclusion du serveur : {len(proof.audit_path)} hachés "
+          f"({32 * len(proof.audit_path)} octets)\n")
+    vrai = ct_log.audit_inclusion(h.server.cert, sct, sth, proof, log.info)
+    faux_cert = pki.create_server_cert(h.intermediate, ["localhost"]).cert
+    faux = ct_log.audit_inclusion(faux_cert, sct, sth, proof, log.info)
+    print(f"  vrai certificat     : {vrai.reason}")
+    print(f"  certificat inconnu  : {faux.reason}")
+    return vrai.valid and not faux.valid, f"arbre de {sth.tree_size}, preuve vérifiée"
+
+
+# --- Étape 7 : ML-DSA -----------------------------------------------------------------
+
+
+def step_mldsa() -> tuple[bool, str]:
+    title(7, "Chaîne post-quantique ML-DSA : validation et tailles")
+    reports = pqc.compare()
+    print("  " + pqc.format_report(reports).replace("\n", "\n  "))
+    ok = all(r.trustchain.valid and (r.openssl is None or r.openssl.valid) for r in reports)
+    mid = next(r for r in reports if r.algorithm == "ml-dsa-65")
+    return ok, f"ML-DSA-65 : {mid.tls_auth / reports[0].tls_auth:.0f}× ECDSA par handshake"
+
+
+# --- Étape 8 : tests automatiques -------------------------------------------------
 
 
 def step_pytest() -> tuple[bool, str]:
-    title(5, "Tests automatiques (pytest)")
+    title(8, "Tests automatiques (pytest)")
     r = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=ROOT,
                        capture_output=True, text=True)
     lines = r.stdout.strip().splitlines()
@@ -184,6 +259,12 @@ def main() -> int:
         results.append(("Attaque", *step_attack(h)))
         pause()
         results.append(("HTTPS + mTLS + CRL", *step_https(h, out)))
+        pause()
+        results.append(("OCSP", *step_ocsp(h)))
+        pause()
+        results.append(("Transparence (CT)", *step_ct(h)))
+        pause()
+        results.append(("ML-DSA", *step_mldsa()))
         if "--sans-tests" not in sys.argv[1:]:
             pause()
             results.append(("Tests pytest", *step_pytest()))

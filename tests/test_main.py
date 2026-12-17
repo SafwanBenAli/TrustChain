@@ -52,12 +52,29 @@ def test_etape_https(demo):
     assert "anonyme refusé, client 200, client révoqué refusé" in demo
 
 
+def test_etape_ocsp(demo):
+    assert "ÉTAPE 5" in demo
+    assert "GOOD / REVOKED / UNKNOWN / UNAUTHORIZED" in demo
+
+
+def test_etape_transparence(demo):
+    assert "ÉTAPE 6" in demo
+    assert "Inclus dans le journal 'TrustChain Log' (feuille 5/12" in demo
+    assert "certificat absent du journal" in demo
+
+
+def test_etape_mldsa(demo):
+    assert "ÉTAPE 7" in demo
+    assert "ml-dsa-87" in demo
+    assert "[OK   ] ML-DSA" in demo
+
+
 def test_sans_tests_saute_pytest(demo):
-    assert "ÉTAPE 5" not in demo
-    assert "4/4 étapes réussies" in demo
+    assert "ÉTAPE 8" not in demo
+    assert "7/7 étapes réussies" in demo
 
 
 def test_pause_attend_entree():
-    r = run("--pause", stdin="\n" * 5)
+    r = run("--pause", stdin="\n" * 8)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert r.stdout.count("[Entrée] pour continuer") == 4
+    assert r.stdout.count("[Entrée] pour continuer") == 7

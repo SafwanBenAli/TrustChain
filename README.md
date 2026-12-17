@@ -26,6 +26,9 @@ python scripts/revoke.py pki_out/server.crt   # révoque un certificat, republie
 python scripts/run_testbench.py     # banc de certificats piégés vs openssl verify
 python scripts/demo_attack.py       # attaque banque.example : naïf vs TrustChain vs openssl
 python scripts/https_server.py --mtls --crl  # serveur HTTPS local (voir plus bas)
+python scripts/ocsp_responder.py    # répondeur OCSP de l'intermédiaire
+python scripts/ct_log_demo.py       # journal CT : arbre de Merkle, preuve d'inclusion
+python scripts/compare_mldsa.py     # chaîne ML-DSA, tailles comparées à ECDSA
 python -m pytest                    # lance les tests
 ```
 
@@ -40,6 +43,10 @@ trustchain/        code du projet
   testbench.py     Banc de certificats piégés, comparaison avec openssl verify
   attack.py        Attaque : certificat final utilisé comme autorité
   tls.py           Serveur HTTPS local, authentification mutuelle
+  ocsp.py          OCSP : réponses signées, répondeur HTTP, client avec nonce
+  ct.py            Certificate Transparency : SCT signés par un journal
+  ct_log.py        Journal CT : arbre de Merkle, tête d'arbre signée, preuves d'inclusion
+  pqc.py           Chaîne ML-DSA (post-quantique) et comparaison des tailles
 scripts/           scripts en ligne de commande
 tests/             tests pytest
 ```
@@ -52,7 +59,9 @@ tests/             tests pytest
 - [x] 4. Banc de test de certificats piégés + comparaison avec `openssl verify`
 - [x] 5. Serveur HTTPS local et authentification mutuelle
 - [x] Attaque : certificat final utilisé comme autorité (banque.example)
-- [ ] Extensions : OCSP, Certificate Transparency, chaîne ML-DSA
+- [x] Extension : répondeur OCSP minimal
+- [x] Extension : journal de transparence (arbre de Merkle, preuves d'inclusion)
+- [x] Extension : chaîne de certificats ML-DSA et comparaison des tailles
 
 ## Choix techniques
 
@@ -66,7 +75,7 @@ tests/             tests pytest
 | Contrôle CRL | signature, cRLSign, last/nextUpdate, n° de série | une CRL falsifiée ou ancienne ne doit pas compter |
 | Nom d'hôte | subjectAltName obligatoire, pas de repli sur le CN | RFC 6125, comme les navigateurs |
 | Extensions critiques | refus de toute extension critique non interprétée | RFC 5280 §4.2 |
-| Algorithme accepté | ECDSA seul, tout autre refusé | la PKI n'émet que de l'ECDSA ; pas de code non testé |
+| Algorithme accepté | ECDSA ou ML-DSA (44/65/87), tout autre refusé | les seuls que la PKI émet ; pas de code non testé |
 | TLS | 1.3 minimum, client et serveur | versions antérieures inutiles en local |
 | Authentification mutuelle | CERT_REQUIRED, racine TrustChain seule, CRL du certificat client | un client révoqué ou d'une autre PKI est refusé |
 
@@ -147,3 +156,96 @@ certificat client au validateur TrustChain et répond 403 s'il le refuse.
 | mTLS, certificat serveur présenté comme client | refusé (EKU serverAuth seulement) |
 | mTLS + CRL, client révoqué | refusé : `certificate revoked` |
 | CRL connue de TrustChain seulement, client révoqué | handshake OK, puis 403 |
+
+## Répondeur OCSP
+
+`OcspResponder` (dans `trustchain/ocsp.py`) répond pour l'intermédiaire.
+Il connaît les certificats émis et les révocations, qu'il peut reprendre
+de la CRL : OCSP et CRL donnent donc toujours le même verdict.
+Le service HTTP accepte les requêtes en POST et en GET (RFC 6960, annexe A).
+
+```bash
+python scripts/gen_pki.py && python scripts/revoke.py pki_out/client.crt
+python scripts/ocsp_responder.py                   # dans un premier terminal
+openssl ocsp -issuer pki_out/intermediate.crt -cert pki_out/client.crt \
+             -url http://127.0.0.1:8888 -CAfile pki_out/root.crt
+# Response verify OK / client.crt: revoked / Reason: keyCompromise
+```
+
+| Requête | Réponse |
+|---|---|
+| certificat émis, non révoqué | `good`, signée, valable 1 h |
+| certificat révoqué (CRL ou `revoke`) | `revoked`, date et motif |
+| numéro de série jamais émis | `unknown` |
+| certificat d'une autre autorité | `unauthorized` (non signée) |
+| requête illisible | `malformedRequest` (non signée) |
+
+Le client (`query_ocsp`) envoie un nonce aléatoire et refuse une réponse qui
+ne le recopie pas : une ancienne réponse `good` rejouée après une
+révocation est ainsi détectée. Il vérifie aussi la signature (de
+l'intermédiaire, ou d'un répondeur délégué portant `id-kp-OCSPSigning`) et
+les dates. Les condensats SHA-1 (défaut de `openssl ocsp`) et SHA-256 de
+l'émetteur sont acceptés.
+
+## Journal de transparence des certificats
+
+`trustchain/ct_log.py` implémente un journal CT en mémoire (RFC 6962,
+algorithmes de la RFC 9162 §2.1) :
+
+- chaque certificat ajouté devient une feuille `SHA-256(0x00 || entrée)` ;
+  les nœuds internes valent `SHA-256(0x01 || gauche || droite)`. Ces préfixes
+  empêchent de faire passer un nœud interne pour une feuille ;
+- à l'ajout, le journal renvoie un SCT, vérifiable avec `trustchain/ct.py` ;
+- la tête d'arbre signée (STH) porte la taille de l'arbre et sa racine,
+  signées par la clé du journal ;
+- la preuve d'inclusion d'une feuille est la liste des hachés frères sur le
+  chemin vers la racine, soit ⌈log2 n⌉ hachés au plus : 4 pour 12 certificats,
+  20 (640 octets) pour un million.
+
+L'auditeur recalcule la feuille à partir du certificat et du SCT, puis
+remonte jusqu'à la racine et la compare à celle de la STH. Le calcul de la
+racine est vérifié sur le vecteur de référence de la RFC 6962.
+
+| Contrôle | Résultat |
+|---|---|
+| certificat journalisé, preuve et STH correctes | inclus |
+| autre certificat présenté avec le SCT et la preuve du vrai | refusé : absent du journal |
+| STH dont la racine a été modifiée | refusé : signature de la STH invalide |
+| preuve calculée pour une autre taille d'arbre | refusé |
+| SCT d'un autre journal | refusé |
+| certificat non signé par l'émetteur annoncé | refusé à l'ajout |
+
+Les preuves de cohérence entre deux STH, qui détectent un journal qui
+réécrit son passé, ne sont pas implémentées.
+
+## Chaîne ML-DSA
+
+`pki.build_hierarchy(algorithm="ml-dsa-65")` construit la même hiérarchie
+avec ML-DSA (FIPS 204, signature post-quantique fondée sur les réseaux
+euclidiens), encodée dans X.509 selon la RFC 9881. La bibliothèque
+Il faut `cryptography` ≥ 51 (version testée) ; `openssl verify` la prend en charge depuis OpenSSL 3.5. Le validateur
+accepte ML-DSA et vérifie que l'OID de signature correspond au jeu de
+paramètres de la clé de l'émetteur. Les CRL ML-DSA fonctionnent aussi. Une
+chaîne mixte, avec une racine ML-DSA au-dessus d'une intermédiaire ECDSA, est
+également validée.
+
+`python scripts/compare_mldsa.py` donne (tailles en octets) :
+
+| Algorithme | Niveau NIST | Clé publique | Signature | Certificat serveur | Chaîne TLS | Auth. TLS | × ECDSA |
+|---|---|---|---|---|---|---|---|
+| ECDSA P-256 | 1 (classique) | 65 | ~71 | ~527 | ~1 025 | ~1 096 | 1 |
+| ML-DSA-44 | 2 | 1 312 | 2 420 | 4 124 | 8 218 | 10 638 | 9,7 |
+| ML-DSA-65 | 3 | 1 952 | 3 309 | 5 653 | 11 276 | 14 585 | 13,3 |
+| ML-DSA-87 | 5 | 2 592 | 4 627 | 7 611 | 15 192 | 19 819 | 18,1 |
+
+*Chaîne TLS* = certificat serveur + intermédiaire, tels qu'envoyés pendant le
+handshake. *Auth. TLS* = chaîne TLS + signature CertificateVerify.
+
+Les quatre chaînes sont acceptées par TrustChain et par `openssl verify`.
+Un certificat ML-DSA pèse 8 à 15 fois plus qu'un certificat ECDSA. La
+signature, et non la clé, domine : chaque certificat en porte une. Avec
+ML-DSA-44, l'authentification d'un handshake dépasse 10 ko, contre 1 ko en
+ECDSA. Elle ne tient plus dans la fenêtre de congestion initiale de TCP
+(10 segments, environ 14 ko) dès ML-DSA-65, ce qui coûte un aller-retour
+réseau. Les signatures sont, en revanche, aussi rapides qu'en ECDSA (de
+l'ordre de 0,1 à 0,3 ms ici).
