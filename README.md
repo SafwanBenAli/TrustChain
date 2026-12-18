@@ -26,6 +26,7 @@ python scripts/revoke.py pki_out/server.crt   # révoque un certificat, republie
 python scripts/run_testbench.py     # banc de certificats piégés vs openssl verify
 python scripts/demo_attack.py       # attaque banque.example : naïf vs TrustChain vs openssl
 python scripts/https_server.py --mtls --crl  # serveur HTTPS local (voir plus bas)
+python scripts/measure.py          # mesures : tailles, temps, CRL, banc (CSV dans ./mesures)
 python scripts/ocsp_responder.py    # répondeur OCSP de l'intermédiaire
 python scripts/ct_log_demo.py       # journal CT : arbre de Merkle, preuve d'inclusion
 python scripts/compare_mldsa.py     # chaîne ML-DSA, tailles comparées à ECDSA
@@ -43,6 +44,7 @@ trustchain/        code du projet
   testbench.py     Banc de certificats piégés, comparaison avec openssl verify
   attack.py        Attaque : certificat final utilisé comme autorité
   tls.py           Serveur HTTPS local, authentification mutuelle
+  measures.py      Mesures : tailles, temps, coût de la CRL
   ocsp.py          OCSP : réponses signées, répondeur HTTP, client avec nonce
   ct.py            Certificate Transparency : SCT signés par un journal
   ct_log.py        Journal CT : arbre de Merkle, tête d'arbre signée, preuves d'inclusion
@@ -156,6 +158,23 @@ certificat client au validateur TrustChain et répond 403 s'il le refuse.
 | mTLS, certificat serveur présenté comme client | refusé (EKU serverAuth seulement) |
 | mTLS + CRL, client révoqué | refusé : `certificate revoked` |
 | CRL connue de TrustChain seulement, client révoqué | handshake OK, puis 403 |
+
+## Mesures
+
+`python scripts/measure.py` affiche les mesures et les écrit en CSV (séparateur `;`)
+dans `./mesures`, pour les graphiques du rapport. Les temps sont des médianes et
+dépendent de la machine ; les tailles sont fixes à quelques octets près
+(une signature ECDSA DER fait 70 à 72 octets).
+
+| Mesure | Valeur |
+|---|---|
+| Clé publique ECDSA P-256 | 91 octets |
+| Signature ECDSA | ~71 octets |
+| Certificat serveur | ~545 octets |
+| Chaîne envoyée par le serveur | ~1 Ko |
+| Validation d'une chaîne | ~0,3 ms |
+| CRL de 10 000 entrées | ~530 Ko, validation ~12 ms |
+| Requête HTTPS avec authentification mutuelle | ~4 ms |
 
 ## Répondeur OCSP
 
