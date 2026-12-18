@@ -14,6 +14,7 @@ racine est déjà chez le client), plus la signature du handshake
 
 from __future__ import annotations
 
+import subprocess
 import time
 from dataclasses import dataclass
 
@@ -86,6 +87,15 @@ def _mean_ms(fn, runs: int) -> float:
     return (time.perf_counter() - start) * 1000 / runs
 
 
+def openssl_supports(algorithm: str) -> bool:
+    """Vrai si l'openssl installé connaît `algorithm` (ML-DSA : OpenSSL 3.5 ou plus)."""
+    if algorithm.startswith("ecdsa"):
+        return True
+    r = subprocess.run(["openssl", "list", "-signature-algorithms"],
+                       capture_output=True, text=True)
+    return algorithm.lower() in r.stdout.lower()
+
+
 def measure(algorithm: str, *, runs: int = 20, with_openssl: bool = True) -> SizeReport:
     """Construit une hiérarchie `algorithm`, la valide et mesure ses tailles."""
     h = pki.build_hierarchy([HOSTNAME], algorithm=algorithm)
@@ -99,7 +109,7 @@ def measure(algorithm: str, *, runs: int = 20, with_openssl: bool = True) -> Siz
 
     message = b"TrustChain CertificateVerify" * 4
     openssl = None
-    if with_openssl and openssl_available():
+    if with_openssl and openssl_available() and openssl_supports(algorithm):
         openssl = run_openssl(TrapCase(
             algorithm, "chaîne complète", chain, [h.root.cert], True,
             hostname=HOSTNAME, eku=ExtendedKeyUsageOID.SERVER_AUTH,

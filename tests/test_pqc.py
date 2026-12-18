@@ -80,11 +80,12 @@ def test_comparaison_tailles():
     assert "ml-dsa-87" in pqc.format_report(reports)
 
 
-@pytest.mark.skipif(not pqc.openssl_available(), reason="openssl absent")
+@pytest.mark.skipif(
+    not (pqc.openssl_available() and pqc.openssl_supports("ml-dsa-65")),
+    reason="openssl absent ou sans ML-DSA (< 3.5)",
+)
 def test_openssl_valide_aussi_la_chaine_mldsa():
     r = pqc.measure("ml-dsa-65", runs=1)
-    if r.openssl is not None and "unsupported" in r.openssl.reason.lower():
-        pytest.skip("openssl sans ML-DSA (< 3.5)")
     assert r.openssl is not None and r.openssl.valid, r.openssl
 
 
