@@ -1,4 +1,4 @@
-﻿"""Tests de trustchain.ct."""
+"""Tests de trustchain.ct."""
 
 import datetime as dt
 

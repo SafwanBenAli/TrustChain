@@ -1,4 +1,4 @@
-﻿"""Tests de trustchain.ocsp."""
+"""Tests de trustchain.ocsp."""
 
 import base64
 import datetime as dt

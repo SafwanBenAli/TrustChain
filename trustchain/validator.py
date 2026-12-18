@@ -1,4 +1,4 @@
-﻿"""Validateur de chaîne de confiance X.509."""
+"""Validateur de chaîne de confiance X.509."""
 
 from __future__ import annotations
 

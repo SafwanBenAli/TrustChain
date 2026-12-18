@@ -1,4 +1,4 @@
-﻿"""OCSP (RFC 6960) : émission et vérification de réponses, répondeur HTTP minimal."""
+"""OCSP (RFC 6960) : émission et vérification de réponses, répondeur HTTP minimal."""
 
 from __future__ import annotations
 

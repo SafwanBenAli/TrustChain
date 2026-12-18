@@ -1,4 +1,4 @@
-﻿"""Vérification de Signed Certificate Timestamps (Certificate Transparency / RFC 6962)."""
+"""Vérification de Signed Certificate Timestamps (Certificate Transparency / RFC 6962)."""
 
 from __future__ import annotations
 
