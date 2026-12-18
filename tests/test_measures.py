@@ -1,8 +1,15 @@
-"""Tests de trustchain.measures."""
+"""Tests de trustchain.measures et de scripts/measure.py."""
+
+import csv
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from trustchain import measures, pki
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture(scope="module")
@@ -32,3 +39,14 @@ def test_crl_grossit_avec_les_entrees(h):
 def test_requetes_https(h, tmp_path):
     rows = measures.tls_requests(h, tmp_path, repetitions=2)
     assert len(rows) == 2 and all(ms > 0 for _, ms in rows)
+
+
+def test_script_ecrit_les_csv(tmp_path):
+    r = subprocess.run(
+        [sys.executable, "scripts/measure.py", str(tmp_path), "--rapide"],
+        cwd=ROOT, capture_output=True, text=True, timeout=300,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    for name in ("tailles.csv", "temps.csv", "crl.csv", "banc.csv"):
+        with (tmp_path / name).open(encoding="utf-8") as f:
+            assert len(list(csv.reader(f, delimiter=";"))) >= 2, name
