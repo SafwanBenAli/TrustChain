@@ -71,6 +71,42 @@ def test_ocsp_repondeur_delegue_valide(h):
     assert res.ok
 
 
+
+def _reponse_deleguee(h, issuer=None, **dates):
+    """Réponse GOOD signée par un répondeur délégué (id-kp-OCSPSigning)."""
+    key = pki.generate_key()
+    cert = pki.issue_certificate(
+        pki.make_name("OCSP Responder"), key, issuer or h.intermediate,
+        extended_key_usage=[ExtendedKeyUsageOID.OCSP_SIGNING], **dates,
+    )
+    return tc_ocsp.build_ocsp_response(
+        h.server.cert, h.intermediate, responder=pki.Identity(cert, key)
+    )
+
+
+def test_ocsp_repondeur_delegue_expire(h):
+    debut = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
+    resp = _reponse_deleguee(h, not_before=debut, not_after=debut + dt.timedelta(days=1))
+    res = tc_ocsp.verify_ocsp_response(resp, h.server.cert, h.intermediate.cert)
+    assert not res.ok
+    assert "période de validité" in res.reason
+
+
+def test_ocsp_repondeur_delegue_pas_encore_valide(h):
+    debut = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=10)
+    resp = _reponse_deleguee(h, not_before=debut, not_after=debut + dt.timedelta(days=1))
+    res = tc_ocsp.verify_ocsp_response(resp, h.server.cert, h.intermediate.cert)
+    assert not res.ok
+    assert "période de validité" in res.reason
+
+
+def test_ocsp_repondeur_delegue_d_une_autre_autorite(h):
+    autre = pki.create_intermediate_ca(pki.create_root_ca("Autre racine"), cn="Autre CA")
+    resp = _reponse_deleguee(h, issuer=autre)
+    res = tc_ocsp.verify_ocsp_response(resp, h.server.cert, h.intermediate.cert)
+    assert not res.ok
+    assert "autre autorité" in res.reason
+
 # --- Répondeur OCSP ---------------------------------------------------------------
 
 

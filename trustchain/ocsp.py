@@ -99,6 +99,14 @@ def verify_ocsp_response(
             return OcspCheckResult(
                 False, None, "Certificat OCSP délégué sans id-kp-OCSPSigning"
             )
+        if delegate.issuer != issuer_cert.subject:
+            return OcspCheckResult(
+                False, None, "Certificat OCSP délégué émis par une autre autorité"
+            )
+        if not delegate.not_valid_before_utc <= ref_time <= delegate.not_valid_after_utc:
+            return OcspCheckResult(
+                False, None, "Certificat OCSP délégué hors de sa période de validité"
+            )
         try:
             issuer_cert.public_key().verify(
                 delegate.signature,
