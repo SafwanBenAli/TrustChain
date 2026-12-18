@@ -1,16 +1,33 @@
 """Mesures du projet TrustChain.
 
 Toutes les fonctions renvoient des données (listes de tuples), sans rien
-afficher.
+afficher. Les temps sont des médianes sur `repetitions` exécutions, en
+millisecondes.
 """
 
 from __future__ import annotations
 
+import statistics
+import time
+from typing import Callable
+
 from cryptography.hazmat.primitives import serialization
+from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from trustchain import pki
+from trustchain.crl import create_crl
+from trustchain.validator import validate_chain
 
 DER = serialization.Encoding.DER
+
+
+def _median_ms(fn: Callable[[], object], repetitions: int) -> float:
+    durations = []
+    for _ in range(repetitions):
+        start = time.perf_counter()
+        fn()
+        durations.append((time.perf_counter() - start) * 1000)
+    return statistics.median(durations)
 
 
 # --- Tailles ------------------------------------------------------------------------
@@ -31,3 +48,32 @@ def sizes(h: pki.Hierarchy) -> list[tuple[str, int]]:
     chain = h.server.cert.public_bytes(DER) + h.intermediate.cert.public_bytes(DER)
     rows.append(("Chaîne envoyée par le serveur (feuille + intermédiaire)", len(chain)))
     return rows
+
+
+# --- Temps --------------------------------------------------------------------------
+
+
+def timings(h: pki.Hierarchy, repetitions: int = 200) -> list[tuple[str, float]]:
+    """Médianes en millisecondes des opérations principales."""
+    chain = [h.server.cert, h.intermediate.cert]
+    roots = [h.root.cert]
+    crl = create_crl(h.intermediate)
+
+    def issue():
+        pki.create_server_cert(h.intermediate, ["mesure.local"])
+
+    def validate():
+        validate_chain(chain, roots, expected_hostname="localhost",
+                       required_eku=ExtendedKeyUsageOID.SERVER_AUTH)
+
+    def validate_crl():
+        validate_chain(chain, roots, expected_hostname="localhost",
+                       required_eku=ExtendedKeyUsageOID.SERVER_AUTH, crls=[crl])
+
+    return [
+        ("Génération d'une clé ECDSA P-256", _median_ms(pki.generate_key, repetitions)),
+        ("Émission d'un certificat serveur (clé comprise)", _median_ms(issue, repetitions)),
+        ("Hiérarchie complète (4 certificats)", _median_ms(pki.build_hierarchy, max(1, repetitions // 10))),
+        ("Validation de la chaîne serveur", _median_ms(validate, repetitions)),
+        ("Validation de la chaîne serveur avec CRL", _median_ms(validate_crl, repetitions)),
+    ]
