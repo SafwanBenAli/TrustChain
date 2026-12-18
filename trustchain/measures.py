@@ -7,16 +7,18 @@ millisecondes.
 
 from __future__ import annotations
 
+import http.client
 import statistics
 import time
+from pathlib import Path
 from typing import Callable
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
-from trustchain import pki
-from trustchain.crl import create_crl
+from trustchain import pki, tls
+from trustchain.crl import create_crl, save_crl
 from trustchain.validator import validate_chain
 
 DER = serialization.Encoding.DER
@@ -97,4 +99,35 @@ def crl_scaling(
             validate_chain(chain, roots, expected_hostname="localhost", crls=[crl])
 
         rows.append((n, len(crl.public_bytes(DER)), _median_ms(validate, repetitions)))
+    return rows
+
+
+# --- TLS ----------------------------------------------------------------------------
+
+
+def tls_requests(h: pki.Hierarchy, directory: Path, repetitions: int = 50) -> list[tuple[str, float]]:
+    """Temps médian d'une requête HTTPS complète (handshake TLS 1.3 + GET), sans puis avec mTLS."""
+    pki.save_hierarchy(h, directory)
+    save_crl(create_crl(h.intermediate), directory / "intermediate.crl")
+    d = directory
+    rows = []
+    for label, server_kw, client_kw in (
+        ("Requête HTTPS (serveur authentifié)", {}, {}),
+        ("Requête HTTPS + authentification mutuelle + CRL",
+         {"client_ca": d / "root.crt", "crl": d / "intermediate.crl"},
+         {"cert": d / "client-chain.pem", "key": d / "client.key"}),
+    ):
+        ctx = tls.server_context(d / "server-chain.pem", d / "server.key", **server_kw)
+        client = tls.client_context(d / "root.crt", **client_kw)
+        with tls.running_server(tls.make_https_server(ctx, port=0)) as port:
+
+            def request():
+                conn = http.client.HTTPSConnection("localhost", port, context=client, timeout=5)
+                try:
+                    conn.request("GET", "/")
+                    conn.getresponse().read()
+                finally:
+                    conn.close()
+
+            rows.append((label, _median_ms(request, repetitions)))
     return rows

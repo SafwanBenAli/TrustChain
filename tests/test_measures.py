@@ -27,3 +27,8 @@ def test_crl_grossit_avec_les_entrees(h):
     rows = measures.crl_scaling(h, entries=(0, 10, 100), repetitions=2)
     tailles = [size for _, size, _ in rows]
     assert tailles == sorted(tailles) and tailles[0] < tailles[-1]
+
+
+def test_requetes_https(h, tmp_path):
+    rows = measures.tls_requests(h, tmp_path, repetitions=2)
+    assert len(rows) == 2 and all(ms > 0 for _, ms in rows)
