@@ -21,3 +21,9 @@ def test_tailles_ecdsa(h):
 def test_temps_positifs(h):
     for label, ms in measures.timings(h, repetitions=3):
         assert ms > 0, label
+
+
+def test_crl_grossit_avec_les_entrees(h):
+    rows = measures.crl_scaling(h, entries=(0, 10, 100), repetitions=2)
+    tailles = [size for _, size, _ in rows]
+    assert tailles == sorted(tailles) and tailles[0] < tailles[-1]

@@ -11,6 +11,7 @@ import statistics
 import time
 from typing import Callable
 
+from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
@@ -77,3 +78,23 @@ def timings(h: pki.Hierarchy, repetitions: int = 200) -> list[tuple[str, float]]
         ("Validation de la chaîne serveur", _median_ms(validate, repetitions)),
         ("Validation de la chaîne serveur avec CRL", _median_ms(validate_crl, repetitions)),
     ]
+
+
+# --- Révocation ---------------------------------------------------------------------
+
+
+def crl_scaling(
+    h: pki.Hierarchy, entries: tuple[int, ...] = (0, 10, 100, 1000, 10000), repetitions: int = 50
+) -> list[tuple[int, int, float]]:
+    """(nombre d'entrées, taille DER de la CRL, temps de validation avec cette CRL)."""
+    chain = [h.server.cert, h.intermediate.cert]
+    roots = [h.root.cert]
+    rows = []
+    for n in entries:
+        crl = create_crl(h.intermediate, [x509.random_serial_number() for _ in range(n)])
+
+        def validate(crl=crl):
+            validate_chain(chain, roots, expected_hostname="localhost", crls=[crl])
+
+        rows.append((n, len(crl.public_bytes(DER)), _median_ms(validate, repetitions)))
+    return rows
